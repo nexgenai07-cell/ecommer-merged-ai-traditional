@@ -78,6 +78,11 @@ DEFAULT_FROM_EMAIL = os.getenv(
 )
 EMAIL_TIMEOUT = 30
 
+# NEW: shared secret for the chatbot's server-to-server calls (apps/users/chatbot_views.py).
+# Generate once:  python -c "import secrets; print(secrets.token_urlsafe(48))"
+# Put the SAME value in the chatbot's .env as CHATBOT_SERVICE_KEY. Empty = endpoints refuse everything.
+CHATBOT_SERVICE_KEY = os.getenv('CHATBOT_SERVICE_KEY', '')
+
 FRONTEND_URL = os.getenv(
     'FRONTEND_URL',
     'https://ecommerce-frontend-n7h2.vercel.app/'
@@ -229,6 +234,10 @@ REST_FRAMEWORK = {
     "DEFAULT_THROTTLE_RATES": {
         "chat_user": "60/min",
         "chat_anon": "60/min",
+        # NEW: chatbot server-to-server endpoints (all calls share the chatbot server's IP,
+        # so these are global safety nets; per-number / per-email limits are in chatbot_views.py)
+        "chatbot_link": "60/min",
+        "chatbot_exchange": "300/min",
     },
 }
 

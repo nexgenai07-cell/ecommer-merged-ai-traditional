@@ -53,6 +53,12 @@ from .phone_change_views import (
     RequestPhoneChangeView,
     ConfirmPhoneChangeView,
 )
+from .chatbot_views import (
+    ChatbotLinkRequestView,
+    ChatbotLinkConfirmView,
+    ChatbotTokenExchangeView,
+    ChatbotLinkRemoveView,
+)
 
 urlpatterns = [
 
@@ -294,4 +300,15 @@ urlpatterns = [
         ConfirmPhoneChangeView.as_view(),
         name="me_phone_confirm",
     ),
+
+    # ==========================================================
+    # NEW (Oct 2026): Chatbot (WhatsApp) link + token exchange.
+    # Server-to-server only: every call needs the X-Chatbot-Key
+    # header (settings.CHATBOT_SERVICE_KEY). See chatbot_views.py.
+    # ==========================================================
+
+    path("chatbot/link/request/", ChatbotLinkRequestView.as_view(), name="chatbot_link_request"),
+    path("chatbot/link/confirm/", ChatbotLinkConfirmView.as_view(), name="chatbot_link_confirm"),
+    path("chatbot/link/remove/", ChatbotLinkRemoveView.as_view(), name="chatbot_link_remove"),
+    path("chatbot/token-exchange/", ChatbotTokenExchangeView.as_view(), name="chatbot_token_exchange"),
 ]

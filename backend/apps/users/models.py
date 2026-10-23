@@ -329,3 +329,46 @@ class PasswordChangeRequest(models.Model):
 
     def is_valid(self):
         return timezone.now() < self.otp_expires_at
+
+
+# NEW (Oct 2026 - Chatbot WhatsApp link): ties ONE WhatsApp number to ONE
+# customer account, so the chatbot can act for that customer WITHOUT ever
+# holding their password. The link is created only after a 6-digit code
+# emailed to the account's own address is confirmed (same OTP idea as
+# EmailChangeRequest / PasswordChangeRequest above) - knowing someone's
+# email or phone is never enough to link their account.
+class ChatbotLink(models.Model):
+    user         = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='chatbot_link',
+    )
+    # Last 10 digits of the WhatsApp number (03001234567 / +923001234567 /
+    # 923001234567 are all stored as 3001234567).
+    phone        = models.CharField(max_length=15, unique=True)
+    linked_at    = models.DateTimeField(auto_now_add=True)
+    last_used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'chatbot_links'
+
+    def __str__(self):
+        return f'{self.user.email} <-> ...{self.phone[-4:]}'
+
+
+class ChatbotLinkRequest(models.Model):
+    """Pending link: code emailed to the account, not yet confirmed.
+    One row per WhatsApp number - a new request overwrites the old one.
+    The code is stored only as a keyed hash, never in plain text."""
+    phone       = models.CharField(max_length=15, unique=True)
+    user        = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='chatbot_link_requests')
+    code_hash   = models.CharField(max_length=64)
+    expires_at  = models.DateTimeField()
+    attempts    = models.PositiveSmallIntegerField(default=0)
+    created_at  = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = 'chatbot_link_requests'
+
+    def is_valid(self):
+        return timezone.now() < self.expires_at
