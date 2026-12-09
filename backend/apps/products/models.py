@@ -82,6 +82,14 @@ class Product(models.Model):
     publish_at = models.DateTimeField(null=True, blank=True)
     low_stock_threshold = models.PositiveIntegerField(default=5)
 
+    # NEW (Dec 2026 - product detail page): structured content for the
+    # "Specifications" tab and the feature bullets under the description.
+    #   specifications: [{"label": "Sensor", "value": "24.2 MP Full-frame"}, ...]
+    #   features:       [{"title": "Weather-Sealed Body", "description": "..."}, ...]
+    # Validated in ProductCreateUpdateSerializer (serializers.py).
+    specifications = models.JSONField(default=list, blank=True)
+    features = models.JSONField(default=list, blank=True)
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

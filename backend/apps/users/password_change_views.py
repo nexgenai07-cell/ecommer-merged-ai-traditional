@@ -121,6 +121,10 @@ class ConfirmPasswordChangeView(APIView):
     """
     permission_classes = [permissions.IsAuthenticated]
 
+    # Shown when there is no pending request for this user. A class
+    # attribute so ConfirmSetPasswordView can point to the right endpoint.
+    no_pending_message = "No pending password change found. Call /change-password/ first."
+
     def post(self, request):
         user = request.user
         otp = request.data.get("otp")
@@ -137,7 +141,7 @@ class ConfirmPasswordChangeView(APIView):
             change_request = PasswordChangeRequest.objects.get(user=user)
         except PasswordChangeRequest.DoesNotExist:
             return Response(
-                {"error": "No pending password change found. Call /change-password/ first."},
+                {"error": self.no_pending_message},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -262,6 +266,8 @@ class ConfirmSetPasswordView(ConfirmPasswordChangeView):
     no password, so a pending change-password request of a normal account
     can never be confirmed through this endpoint.
     """
+
+    no_pending_message = "No pending set-password request found. Call /set-password/ first."
 
     def post(self, request):
         if request.user.has_usable_password():

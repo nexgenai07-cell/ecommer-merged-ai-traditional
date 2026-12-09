@@ -7,6 +7,7 @@ from datetime import timedelta
 import os
 import warnings
 from corsheaders.defaults import default_headers
+from django.core.exceptions import ImproperlyConfigured
 import dj_database_url
 from dotenv import load_dotenv
 
@@ -140,6 +141,10 @@ MIDDLEWARE = [
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
+    # NEW (Dec 2026 - multi-country time): runs each request in the time
+    # zone sent by the browser in the "X-Timezone" header, so dates/times
+    # work correctly for users in any country. See core/middleware.py.
+    'core.middleware.UserTimezoneMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
@@ -172,26 +177,29 @@ ASGI_APPLICATION = "core.asgi.application"
 # -------------------------------------------------
 # DATABASE
 # -------------------------------------------------
+# UPDATED (Dec 2026 - security): the database username/password used to be
+# written here as a fallback connection string. A password inside source
+# code is exposed to everyone who can see the code (GitHub, teammates,
+# screenshots), so the fallback was removed. The database URL must now
+# come from the DATABASE_URL environment variable only:
+#   - locally: put  DATABASE_URL=postgresql://...  in your .env file
+#   - Railway: set DATABASE_URL in the service's Variables
 
 DATABASE_URL = os.getenv('DATABASE_URL')
 
-if DATABASE_URL:
-    DATABASES = {
-        "default": dj_database_url.parse(
-            DATABASE_URL,
-            conn_max_age=600,
-            ssl_require=True,
-        )
-    }
-else:
-    # Fallback Neon Database Connection
-    DATABASES = {
-        "default": dj_database_url.parse(
-            "postgresql://neondb_owner:npg_0HpNgaCXI1RE@ep-tiny-cloud-atmezn6j-pooler.c-9.us-east-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require",
-            conn_max_age=600,
-            ssl_require=True,
-        )
-    }
+if not DATABASE_URL:
+    raise ImproperlyConfigured(
+        "DATABASE_URL is not set. Add DATABASE_URL=postgresql://... to your "
+        ".env file (local) or to the Railway service variables (production)."
+    )
+
+DATABASES = {
+    "default": dj_database_url.parse(
+        DATABASE_URL,
+        conn_max_age=600,
+        ssl_require=True,
+    )
+}
 
 # -------------------------------------------------
 # AUTH
@@ -261,6 +269,9 @@ CORS_ALLOW_ALL_ORIGINS = True
 
 CORS_ALLOW_HEADERS = list(default_headers) + [
     "x-cart-session",
+    # NEW (Dec 2026 - multi-country time): the frontend sends the user's
+    # time zone name (e.g. "Asia/Karachi") in this header on every call.
+    "x-timezone",
 ]
 
 CORS_ALLOWED_ORIGINS = [
@@ -351,9 +362,22 @@ else:
 # -------------------------------------------------
 # INTERNATIONALIZATION
 # -------------------------------------------------
+# UPDATED (Dec 2026 - multi-country time): TIME_ZONE used to be fixed to
+# 'Asia/Karachi', so the whole system behaved as if every user was in
+# Pakistan. Now:
+#   - the database always stores time in UTC (USE_TZ = True),
+#   - coupon expiry / payment deadlines are always checked with the SERVER
+#     clock (timezone.now()), never the user's device clock,
+#   - each request runs in the caller's own time zone, taken from the
+#     "X-Timezone" header by core.middleware.UserTimezoneMiddleware,
+#   - TIME_ZONE below is only the DEFAULT, used when no valid header is
+#     sent and for background jobs / management commands (e.g. the
+#     expired-coupon notification to admins). It defaults to UTC; to make
+#     those background messages show Pakistan time set the environment
+#     variable TIME_ZONE=Asia/Karachi.
 
 LANGUAGE_CODE = 'en-us'
-TIME_ZONE = 'Asia/Karachi'
+TIME_ZONE = os.getenv('TIME_ZONE', 'UTC')
 USE_I18N = True
 USE_TZ = True
 

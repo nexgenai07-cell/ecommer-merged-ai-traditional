@@ -5,7 +5,7 @@ from rest_framework import viewsets, permissions, status, filters
 from rest_framework.decorators import action
 from rest_framework.response import Response
 from rest_framework.parsers import MultiPartParser, FormParser
-from django.db.models import Q, F, Case, When, Value, IntegerField
+from django.db.models import Q, F, Case, When, Value, IntegerField, Min, Max
 
 from .services import (
     adjust_stock as adjust_stock_service,
@@ -38,8 +38,10 @@ class ProductViewSet(viewsets.ModelViewSet):
     DELETE /api/v1/products/{id}/        -> soft delete (admin only)
 
     GET    /api/v1/products/search/      -> filtered search (anyone)
+    GET    /api/v1/products/price-range/ -> lowest/highest price for the Price Range slider (anyone)
     GET    /api/v1/products/suggestions/ -> navbar type-ahead dropdown (anyone)
     GET    /api/v1/products/low-stock/   -> below threshold (admin only)
+    GET    /api/v1/products/{id}/related/ -> "You May Also Like" cards (anyone)
 
     POST   /api/v1/products/{id}/images/                       -> add image (admin only); optional form field "color" = a variant color of this product
     PATCH  /api/v1/products/{id}/images/{image_id}/             -> move an image to another color / back to general (admin only)
@@ -77,7 +79,7 @@ class ProductViewSet(viewsets.ModelViewSet):
             'images'
         )
 
-        if self.action in ['list', 'retrieve', 'search', 'suggestions']:
+        if self.action in ['list', 'retrieve', 'search', 'suggestions', 'related']:
             if not (
                 self.request.user.is_authenticated
                 and self.request.user.role == 'admin'
@@ -89,7 +91,7 @@ class ProductViewSet(viewsets.ModelViewSet):
         # (correlated subqueries - no joins), so filters, ordering,
         # distinct() and pagination behave exactly as before and a page of
         # products costs no extra query per product.
-        if self.action in ['list', 'search', 'suggestions']:
+        if self.action in ['list', 'search', 'suggestions', 'related']:
             qs = annotate_card_stats(qs)
 
         return qs
@@ -104,7 +106,7 @@ class ProductViewSet(viewsets.ModelViewSet):
         return ProductDetailSerializer
 
     def get_permissions(self):
-        if self.action in ['list', 'retrieve', 'search', 'suggestions']:
+        if self.action in ['list', 'retrieve', 'search', 'suggestions', 'related', 'price_range']:
             return [permissions.AllowAny()]
         return [permissions.IsAuthenticated(), IsAdmin()]
 
@@ -369,6 +371,37 @@ class ProductViewSet(viewsets.ModelViewSet):
         return min_price_value, max_price_value, None
 
 
+    @action(detail=False, methods=['get'], url_path='price-range')
+    def price_range(self, request):
+        """
+        GET /api/v1/products/price-range/
+
+        NEW (Dec 2026 - dynamic price slider): returns the lowest and
+        highest price across the catalogue the storefront can actually
+        show (active, not deleted products), so the Price Range filter's
+        slider can use the real maximum instead of a hardcoded 100,000.
+
+            {"min_price": 150, "max_price": 290000}
+
+        Prices are rounded outwards (min down, max up) to whole rupees so
+        a product priced 899.50 is never cut off by the slider's ends.
+        Returns {"min_price": 0, "max_price": 0} when there are no products.
+        """
+        from math import ceil, floor
+
+        bounds = Product.objects.filter(
+            is_delete=False,
+            is_active=True,
+        ).aggregate(lowest=Min('price'), highest=Max('price'))
+
+        lowest = bounds['lowest']
+        highest = bounds['highest']
+
+        return Response({
+            'min_price': floor(lowest) if lowest is not None else 0,
+            'max_price': ceil(highest) if highest is not None else 0,
+        })
+
     @action(detail=False, methods=['get'], url_path='search')
     def search(self, request):
         """
@@ -582,6 +615,50 @@ class ProductViewSet(viewsets.ModelViewSet):
 
         serializer = ProductListSerializer(
             qs, many=True, context=self.get_serializer_context()
+        )
+        return Response(serializer.data)
+
+    @action(detail=True, methods=['get'], url_path='related')
+    def related(self, request, pk=None):
+        """
+        GET /api/v1/products/{id}/related/?limit=4  ("You May Also Like", anyone)
+
+        NEW (Dec 2026 - product detail page). Returns up to `limit`
+        (default 4, max 12) active products, never the product itself:
+          only products from the SAME category (a product with no
+          category gets an empty list). In-stock products come before
+          out-of-stock ones, then best sellers, then newest. Same card shape as the product
+        list (price, discount_percent, average_rating, review_count,
+        total_sold, primary image ...). Not paginated.
+        """
+        product = self.get_object()
+
+        try:
+            limit = int(request.query_params.get('limit', 4))
+        except (TypeError, ValueError):
+            limit = 4
+        limit = max(1, min(limit, 12))
+
+        base = (
+            self.get_queryset()
+            .filter(is_active=True)
+            .exclude(pk=product.pk)
+            .annotate(
+                _out_of_stock=Case(
+                    When(total_stock__gt=F('reserved_stock'), then=Value(0)),
+                    default=Value(1),
+                    output_field=IntegerField(),
+                )
+            )
+            .order_by('_out_of_stock', '-_card_total_sold', '-created_at')
+        )
+
+        picked = []
+        if product.category_id:
+            picked = list(base.filter(category_id=product.category_id)[:limit])
+
+        serializer = ProductListSerializer(
+            picked, many=True, context=self.get_serializer_context()
         )
         return Response(serializer.data)
 

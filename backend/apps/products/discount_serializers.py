@@ -10,6 +10,20 @@ from .models import Discount
 # Serializes discount data for creating, updating,
 # and retrieving discount coupons.
 class DiscountSerializer(serializers.ModelSerializer):
+    # NEW (Dec 2026 - server-side coupon status): the coupon's status
+    # used to be worked out in the browser by comparing end_date with the
+    # computer's own clock, so changing the laptop's time changed the badge
+    # (an expired coupon looked "active" again). These two fields are
+    # computed here with the SERVER clock (timezone.now()), the same clock
+    # checkout and /discounts/validate/ use, so the frontend only has to
+    # display them and must not compare dates itself.
+    #   status             -> "active" | "inactive" | "expired"
+    #                         (same rules as the ?status= list filter)
+    #   is_currently_valid -> True only if is_active AND start_date <= now
+    #                         <= end_date (same rule as coupon validation)
+    status = serializers.SerializerMethodField()
+    is_currently_valid = serializers.SerializerMethodField()
+
     class Meta:
         model = Discount
         fields = [
@@ -21,14 +35,32 @@ class DiscountSerializer(serializers.ModelSerializer):
             "start_date",
             "end_date",
             "is_active",
+            "status",
+            "is_currently_valid",
             "created_at",
             "updated_at",
         ]
         read_only_fields = [
             "id",
+            "status",
+            "is_currently_valid",
             "created_at",
             "updated_at",
         ]
+
+    def get_status(self, obj):
+        if not obj.is_active:
+            return "inactive"
+        if obj.end_date < timezone.now():
+            return "expired"
+        return "active"
+
+    def get_is_currently_valid(self, obj):
+        return bool(
+            obj.is_active
+            and obj.start_date <= timezone.now() <= obj.end_date
+        )
+
         # NOTE (ticket: Discount Delete — soft delete): "is_active" is
         # intentionally NOT in read_only_fields. This is what makes the
         # RESTORE flow work with no new endpoint — PUT /discounts/{id}/

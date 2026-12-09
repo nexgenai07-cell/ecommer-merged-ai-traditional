@@ -1,5 +1,6 @@
 # PATH: apps/products/serializers.py
 
+import json
 import re
 
 from rest_framework import serializers
@@ -501,6 +502,8 @@ class ProductDetailSerializer(serializers.ModelSerializer):
             "average_rating",
             "review_count",
             "total_sold",
+            "specifications",
+            "features",
             "created_at",
             "updated_at",
         ]
@@ -673,6 +676,69 @@ class ProductDetailSerializer(serializers.ModelSerializer):
 
 
 # ============================================================
+# NEW (Dec 2026 - product detail page): list-of-small-objects field used
+# for Product.specifications and Product.features.
+# Accepts a real list (JSON body) or a JSON string (multipart/form-data,
+# which the admin product form uses). An empty string / null clears it.
+# Each item is a dict; every key in `keys` is trimmed, length-checked and
+# any other key is dropped. Items whose required keys are blank are
+# rejected with the item number so the admin can find the bad row.
+# ============================================================
+class ObjectListField(serializers.Field):
+    def __init__(self, *, keys, max_items=30, **kwargs):
+        # keys: [(name, required, max_length), ...]
+        self.keys = keys
+        self.max_items = max_items
+        kwargs.setdefault("required", False)
+        super().__init__(**kwargs)
+
+    def to_internal_value(self, data):
+        if isinstance(data, str):
+            data = data.strip()
+            if not data:
+                return []
+            try:
+                data = json.loads(data)
+            except ValueError:
+                raise serializers.ValidationError("Send a valid JSON list.")
+        if data is None:
+            return []
+        if not isinstance(data, list):
+            raise serializers.ValidationError("Must be a list.")
+        if len(data) > self.max_items:
+            raise serializers.ValidationError(
+                f"At most {self.max_items} items are allowed."
+            )
+
+        names = ", ".join(f'"{name}"' for name, _, _ in self.keys)
+        cleaned = []
+        for number, item in enumerate(data, start=1):
+            if not isinstance(item, dict):
+                raise serializers.ValidationError(
+                    f"Item {number} must be an object with {names}."
+                )
+            row = {}
+            for name, required, max_length in self.keys:
+                value = item.get(name)
+                value = "" if value is None else str(value).strip()
+                if required and not value:
+                    raise serializers.ValidationError(
+                        f'Item {number}: "{name}" is required.'
+                    )
+                if len(value) > max_length:
+                    raise serializers.ValidationError(
+                        f'Item {number}: "{name}" cannot be longer than '
+                        f"{max_length} characters."
+                    )
+                row[name] = value
+            cleaned.append(row)
+        return cleaned
+
+    def to_representation(self, value):
+        return value or []
+
+
+# ============================================================
 # UPDATED: ProductCreateUpdateSerializer with new stock fields
 # ============================================================
 class ProductCreateUpdateSerializer(serializers.ModelSerializer):
@@ -718,6 +784,13 @@ class ProductCreateUpdateSerializer(serializers.ModelSerializer):
         },
     )
     category_id = serializers.IntegerField(write_only=True, required=False)
+    # NEW (Dec 2026 - product detail page)
+    specifications = ObjectListField(
+        keys=[("label", True, 100), ("value", True, 255)]
+    )
+    features = ObjectListField(
+        keys=[("title", True, 120), ("description", False, 500)]
+    )
     stock_to_add = serializers.IntegerField(
         write_only=True,
         required=False,
@@ -765,6 +838,8 @@ class ProductCreateUpdateSerializer(serializers.ModelSerializer):
             "is_active",
             "low_stock_threshold",
             "publish_at",
+            "specifications",
+            "features",
         ]
         read_only_fields = ["id"]
 

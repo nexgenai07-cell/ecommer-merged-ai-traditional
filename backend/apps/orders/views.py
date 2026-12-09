@@ -980,14 +980,43 @@ class CheckoutView(APIView):
         )
 
         if blocking_order:
+            # UPDATED (Dec 2026 - friendlier message): short, specific
+            # message telling the customer exactly what to do next, plus
+            # structured fields so the frontend can show a card with
+            # "Pay now" / "View order" buttons instead of a long toast.
+            # The "error" key is unchanged, so existing frontend code that
+            # reads response.data.error keeps working.
+            blocking_payment = getattr(blocking_order, "payment", None)
+            blocking_method = getattr(blocking_payment, "payment_method", "")
+            blocking_pay_status = getattr(blocking_payment, "status", "")
+            order_no = blocking_order.order_number
+
+            if blocking_method == "qr" and blocking_pay_status == "rejected":
+                error_code = "unpaid_order_proof_rejected"
+                message = (
+                    f"Your payment proof for order {order_no} was "
+                    "rejected. Please re-upload it to place a new order."
+                )
+            elif blocking_method == "qr":
+                error_code = "unpaid_order_proof_needed"
+                message = (
+                    f"Order {order_no} is waiting for your payment proof. "
+                    "Upload it to place a new order."
+                )
+            else:
+                error_code = "unpaid_order_payment_needed"
+                message = (
+                    f"Order {order_no} is waiting for payment. "
+                    "Complete it to place a new order."
+                )
+
             return Response(
                 {
-                    "error": (
-                        f"You already have an unpaid order "
-                        f"({blocking_order.order_number}). Please "
-                        "complete or wait for that payment before "
-                        "placing a new order."
-                    )
+                    "error": message,
+                    "code": error_code,
+                    "order_id": blocking_order.id,
+                    "order_number": order_no,
+                    "payment_method": blocking_method,
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
