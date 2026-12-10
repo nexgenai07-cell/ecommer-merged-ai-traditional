@@ -2,9 +2,10 @@
 #
 # NEW (Dec 2026 - admin setup guide): "Get your store ready - X of 9 done".
 #
-# Har step ka done/pending LIVE DB se nikalta hai (kuch save nahi hota), isliye
-# admin jaise hi product/category/QR add karta hai step khud tick ho jata hai.
-# Naya step add karna ho to sirf neeche ek _step(...) line add karo.
+# The done / pending state of every step is calculated from the LIVE database
+# (nothing is stored), so a step ticks itself as soon as the admin adds a
+# product / category / QR image. To add a new step, add one _step(...) line
+# below.
 
 from apps.categories.models import Category
 from apps.orders.models import OrderItem
@@ -24,9 +25,9 @@ def _step(key, group, title, description, done, target, details=None):
         "title": title,
         "description": description,
         "done": bool(done),
-        # Frontend isse route map karta hai (jaise "payment_qr" -> QR settings page)
+        # The frontend maps this to a route (e.g. "payment_qr" -> QR settings page)
         "target": target,
-        # Sirf pending step ke neeche dikhne wali chhoti lines (khali ho to kuch nahi)
+        # Short lines shown under a pending step (empty when the step is done)
         "details": [] if done else (details or []),
     }
 

@@ -28,19 +28,19 @@ def _get_store():
 
 def _broadcast_qr_update(store):
     """
-    NEW (Dec 2026 - Bug 16): admin ne QR image replace/remove ki to jin
-    customers ka payment page khula hai unhe bina refresh ke nayi image
-    mile.
+    NEW (Dec 2026 - Bug 16): when the admin replaces / removes the QR image,
+    customers who already have the payment page open get the new image
+    without refreshing.
 
     Event: "payment_qr_update"  (WebSocket ws/live/, group live_public)
     Data : {"store_id": ..., "updated_at": "<iso>"}
 
-    Image ka URL jaan-boojh ke event mein nahi bheja: GET
-    /payments/qr/image/ login maangta hai, aur live_public group mein
-    anonymous visitors bhi hote hain. Frontend event milne par us
-    endpoint ko dobara fetch karta hai (wahi nayi URL deta hai).
-    push() kabhi exception raise nahi karta aur DB commit ke baad hi
-    bhejta hai, isliye upload kabhi fail nahi hoga.
+    The image URL is deliberately NOT sent in the event: GET
+    /payments/qr/image/ requires a login, while the live_public group also
+    contains anonymous visitors. When the frontend receives the event it
+    re-fetches that endpoint (which returns the new URL).
+    push() never raises and only sends after the DB commit, so an upload
+    can never fail because of it.
     """
     push(
         PUBLIC_GROUP,

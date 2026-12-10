@@ -2,19 +2,20 @@
 #
 # NEW (Dec 2026 - Bug 14): "You May Also Like" suggestions.
 #
-# Pehle sirf SAME category ke products aate the, isliye jis category mein
-# sirf ek product ho wahan list khali aati thi, aur cross-sell (mobile ->
-# cover, dress -> shoes) mumkin hi nahi tha.
+# Before this, only products of the SAME category were suggested, so a
+# category with a single product gave an empty list, and cross-sell
+# (mobile -> cover, dress -> shoes) was not possible at all.
 #
-# Ab suggestions 3 sources se fill hote hain (order mein):
-#   1. RELATED categories (Category.related_categories - admin set karta hai,
-#      jaise Mobile -> Covers, Dress -> Shoes). Limit ka aadha hissa tak.
-#   2. SAME category ke baqi products.
-#   3. Agar ab bhi limit poori na ho (ya related categories set hi na hon):
-#      same store ke best sellers / newest products - list kabhi khali nahi.
+# Suggestions are now filled from these sources, in order:
+#   1. RELATED categories (Category.related_categories - chosen by the admin,
+#      e.g. Mobile -> Covers, Dress -> Shoes), up to half of the limit.
+#   2. The remaining products of the SAME category.
+#   3. If the limit is still not reached (or no related categories are set):
+#      the same store's best sellers / newest products - never an empty list.
 #
-# Har source ke andar ordering: in-stock pehle, phir best sellers, phir newest.
-# Jo products source (cart / detail page) mein hain wo kabhi suggest nahi hote.
+# Inside every source the order is: in stock first, then best sellers, then
+# newest. Products that are already the source (cart / detail page) are never
+# suggested.
 
 from django.db.models import Case, F, IntegerField, Value, When
 
@@ -23,11 +24,11 @@ from apps.categories.models import Category
 
 def get_recommended_products(base_qs, source_products, limit):
     """
-    base_qs         : annotate_card_stats() wali active Product queryset
-                      (ProductViewSet.get_queryset() se).
-    source_products : list/queryset of Product (cart items ya detail page ka
-                      product).
-    limit           : kitne products chahiye.
+    base_qs         : active Product queryset with annotate_card_stats()
+                      applied (from ProductViewSet.get_queryset()).
+    source_products : list/queryset of Product (the cart items or the
+                      product on the detail page).
+    limit           : how many products to return.
 
     Returns a plain list of Product objects (max `limit`).
     """
@@ -48,7 +49,7 @@ def get_recommended_products(base_qs, source_products, limit):
         )
     ).order_by("_out_of_stock", "-_card_total_sold", "-created_at")
 
-    # Admin ne in categories ko "related" mark kiya hai
+    # Categories the admin marked as "related"
     related_cat_ids = set()
     if category_ids:
         related_cat_ids = set(
@@ -80,7 +81,7 @@ def get_recommended_products(base_qs, source_products, limit):
             limit - len(related_first),
         )
 
-    # 3) Related categories se bachi hui jagah bharo
+    # 3) Fill the remaining room with more related-category products
     related_extra = []
     if related_cat_ids:
         related_extra = pick(
@@ -88,7 +89,7 @@ def get_recommended_products(base_qs, source_products, limit):
             limit - len(related_first) - len(same),
         )
 
-    # 4) Fallback: store ke best sellers / newest
+    # 4) Fallback: the store's best sellers / newest
     fallback = pick(base, limit - len(related_first) - len(same) - len(related_extra))
 
     return same + related_first + related_extra + fallback

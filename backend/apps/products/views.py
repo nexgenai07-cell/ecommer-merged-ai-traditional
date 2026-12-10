@@ -166,10 +166,10 @@ class ProductViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        # NEW (Dec 2026 - "new things" #2): image file ki jagah "image_url"
-        # bhi chalta hai (kisi bhi website ki image). Download product save
-        # hone se PEHLE hota hai, taake URL kharab ho to adha-bana product
-        # na bache (retry par duplicate na bane).
+        # NEW (Dec 2026 - "new things" #2): "image_url" (an image on any
+        # website) can be sent instead of an image file. The download happens
+        # BEFORE the product is saved, so a bad URL never leaves a
+        # half-created product behind (and a retry cannot create a duplicate).
         image = request.FILES.get("image")
         if not image:
             image, error = self._remote_image_from_request(request)
@@ -635,14 +635,14 @@ class ProductViewSet(viewsets.ModelViewSet):
         """
         GET /api/v1/products/{id}/related/?limit=4  ("You May Also Like", anyone)
 
-        UPDATED (Dec 2026 - Bug 14): pehle sirf SAME category ke products
-        aate the (category mein ek hi product ho to list khali). Ab
-        get_recommended_products() use hota hai:
-          1. related categories ke products (Category.related_categories -
-             jaise Mobile -> Covers, Dress -> Shoes)
-          2. same category ke baqi products
-          3. store ke best sellers / newest (list kabhi khali nahi)
-        Product khud kabhi list mein nahi aata. Same card shape as the
+        UPDATED (Dec 2026 - Bug 14): this used to return only products of
+        the SAME category (an empty list when the category had a single
+        product). It now uses get_recommended_products():
+          1. products of related categories (Category.related_categories,
+             e.g. Mobile -> Covers, Dress -> Shoes)
+          2. the remaining products of the same category
+          3. the store's best sellers / newest (the list is never empty)
+        The product itself is never included. Same card shape as the
         product list. Not paginated.
         """
         product = self.get_object()
@@ -668,12 +668,13 @@ class ProductViewSet(viewsets.ModelViewSet):
     def cart_suggestions(self, request):
         """
         GET /api/v1/products/cart-suggestions/?product_ids=63,64&limit=4
-        (cart page "You Might Also Like", anyone - guest cart bhi chalta hai)
+        (cart page "You Might Also Like", anyone - guest carts work too)
 
-        NEW (Dec 2026 - Bug 14): cart ke SAARE products ko dekh kar
-        suggestions deta hai (related categories -> same category -> best
-        sellers). Cart mein jo products pehle se hain wo suggest nahi hote.
-        product_ids na ho (khali cart) to store ke best sellers milte hain.
+        NEW (Dec 2026 - Bug 14): looks at ALL products in the cart and
+        suggests products (related categories -> same category -> best
+        sellers). Products already in the cart are never suggested. If
+        product_ids is missing (empty cart) the store's best sellers are
+        returned.
         """
         limit = self._parse_suggestion_limit(request)
 
@@ -823,12 +824,13 @@ class ProductViewSet(viewsets.ModelViewSet):
     # can ever show), and is stored with the variant's own spelling /
     # casing so it always matches. Blank / missing = a general image.
     # Returns (color, error_response_or_None).
-    # NEW (Dec 2026 - "new things" #2): product image kisi website ke URL se.
-    # Server khud download karta hai (browser CORS ka masla nahi), SSRF /
-    # size / content-type checks apps/categories/remote_image.py mein hain.
+    # NEW (Dec 2026 - "new things" #2): product image from a website URL.
+    # The server downloads it itself (so browser CORS rules do not matter);
+    # the SSRF / size / content-type checks live in
+    # apps/categories/remote_image.py.
     def _remote_image_from_request(self, request):
-        """Returns (file, None), (None, None) agar image_url diya hi nahi,
-        ya (None, error_response)."""
+        """Returns (file, None), (None, None) when no image_url was sent,
+        or (None, error_response)."""
         url = (request.data.get('image_url') or '').strip()
         if not url:
             return None, None
@@ -876,8 +878,8 @@ class ProductViewSet(viewsets.ModelViewSet):
     def upload_image(self, request, pk=None):
         """
         POST /api/v1/products/{id}/images/ — multipart form, field name: image
-        (file) OR image_url (kisi bhi website ki image ka URL; server
-        download karke Cloudinary par save karta hai).
+        (file) OR image_url (the URL of an image on any website; the server
+        downloads it and saves it to Cloudinary).
 
         Optional form field `color`: attach the image to one color of this
         product (must match a variant color, e.g. "Black"). Leave it out

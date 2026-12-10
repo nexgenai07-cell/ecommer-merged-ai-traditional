@@ -20,10 +20,11 @@ class Category(models.Model):
         null=True,
     )
 
-    # NEW (Dec 2026 - Bug 14): "You May Also Like" cross-sell. Admin yahan
-    # set karta hai ke is category ke product ke saath kaunsi categories
-    # suggest hon (jaise Mobile -> Covers, Dress -> Shoes). symmetrical=False
-    # kyunke Mobile -> Covers ka matlab ye zaroori nahi ke Covers -> Mobile bhi.
+    # NEW (Dec 2026 - Bug 14): "You May Also Like" cross-sell. The admin
+    # chooses which categories should be suggested together with this
+    # category's products (e.g. Mobile -> Covers, Dress -> Shoes).
+    # symmetrical=False because Mobile -> Covers does not mean Covers ->
+    # Mobile should also be suggested.
     related_categories = models.ManyToManyField(
         "self",
         symmetrical=False,

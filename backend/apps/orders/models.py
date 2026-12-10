@@ -269,9 +269,9 @@ class Order(models.Model):
     contact_phone = models.CharField(max_length=20, blank=True, default="")
 
     # NEW (Dec 2026 - "new things" #7): optional second number the customer
-    # can give at checkout (rider / admin ko ye bhi dikhta hai). Format
-    # check CheckoutSerializer.validate_alternative_phone mein hota hai
-    # (03XXXXXXXXX ya +923XXXXXXXXX). Verification nahi hoti.
+    # can give at checkout (the rider / admin see it too). The format is
+    # checked in CheckoutSerializer.validate_alternative_phone
+    # (03XXXXXXXXX or +923XXXXXXXXX). It is not verified by OTP.
     alternative_phone = models.CharField(max_length=20, blank=True, default="")
 
     tracking_number = models.CharField(
