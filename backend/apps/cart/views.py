@@ -15,6 +15,7 @@ from .serializers import (
     UpdateCartItemSerializer, ApplyCouponSerializer,
 )
 from apps.products.models import Discount
+from apps.products.pricing import coupon_lines_problem
 from apps.stores.models import Store
 from .wishlist_views import merge_guest_wishlist_into_user_wishlist
 
@@ -473,19 +474,13 @@ class ApplyCouponView(APIView):
                 status=status.HTTP_400_BAD_REQUEST
             )
 
-        # UPDATED (Oct 2026 — product variants): item.total_price uses the
-        # variant's price when one was picked.
-        subtotal = sum(
-            item.total_price
-            for item in cart.items.all()
-        )
+        # UPDATED (Dec 2026 - sale campaigns): minimum amount at current
+        # prices, and sale items are excluded unless the sale allows coupons.
+        problem = coupon_lines_problem(discount, cart.price_lines())
 
-        if discount.min_order_amount and subtotal < discount.min_order_amount:
+        if problem:
             response_data = {
-                'error': (
-                    f'Minimum order amount of Rs. '
-                    f'{discount.min_order_amount} required for this coupon.'
-                )
+                'error': problem
             }
 
             if session_key:

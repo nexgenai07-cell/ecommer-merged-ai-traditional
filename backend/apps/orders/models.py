@@ -380,6 +380,13 @@ class OrderItem(models.Model):
     quantity = models.PositiveIntegerField()
     total_price = models.DecimalField(max_digits=10, decimal_places=2)
 
+    # NEW (Dec 2026 - sale campaigns): snapshot, filled only when the item
+    # was bought on sale. `price` above is what the customer actually paid
+    # per unit; these keep the pre-sale price and sale name even after the
+    # sale is edited or deleted.
+    original_unit_price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    sale_name = models.CharField(max_length=120, blank=True, default="")
+
     class Meta:
         db_table = "order_items"
 

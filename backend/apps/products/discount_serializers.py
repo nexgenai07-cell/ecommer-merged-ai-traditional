@@ -5,7 +5,8 @@ from datetime import time
 from rest_framework import serializers
 from django.utils import timezone
 
-from .models import Discount
+from .models import Discount, Product, ProductVariant
+from .pricing import PriceBook, coupon_lines_problem, lines_subtotal
 
 # Serializes discount data for creating, updating,
 # and retrieving discount coupons.
@@ -160,6 +161,12 @@ class DiscountSerializer(serializers.ModelSerializer):
         return super().create(validated_data)
 
 
+class CouponLineSerializer(serializers.Serializer):
+    product_id = serializers.IntegerField()
+    variant_id = serializers.IntegerField(required=False, allow_null=True)
+    quantity = serializers.IntegerField(min_value=1, default=1)
+
+
 # Validates coupon codes during checkout
 # before applying any discount.
 class DiscountValidateSerializer(serializers.Serializer):
@@ -171,7 +178,29 @@ class DiscountValidateSerializer(serializers.Serializer):
     order_amount = serializers.DecimalField(
         max_digits=10,
         decimal_places=2,
+        required=False,
     )
+    # NEW (Dec 2026 - sale campaigns): send the items (e.g. Buy Now) so
+    # sale items are treated correctly; order_amount is then calculated here.
+    items = CouponLineSerializer(many=True, required=False)
+
+    def _lines(self, rows):
+        book = PriceBook()
+        lines = []
+        for row in rows:
+            product = Product.objects.filter(
+                id=row["product_id"], is_active=True, is_delete=False
+            ).first()
+            variant = None
+            if product and row.get("variant_id"):
+                variant = ProductVariant.objects.filter(
+                    id=row["variant_id"], product=product,
+                    is_active=True, is_delete=False,
+                ).first()
+            if not product or (row.get("variant_id") and not variant):
+                raise serializers.ValidationError({"items": "Product not found."})
+            lines.append((book.quote(product, variant), row["quantity"]))
+        return lines
 
     # Checks whether the coupon exists, is active,
     # has not expired, and satisfies the minimum
@@ -204,6 +233,18 @@ class DiscountValidateSerializer(serializers.Serializer):
                 {
                     "code": "This coupon has expired or is not active yet."
                 }
+            )
+
+        if data.get("items"):
+            lines = self._lines(data["items"])
+            data["lines"] = lines
+            data["order_amount"] = lines_subtotal(lines)
+            problem = coupon_lines_problem(discount, lines)
+            if problem:
+                raise serializers.ValidationError({"code": problem})
+        elif data.get("order_amount") is None:
+            raise serializers.ValidationError(
+                {"order_amount": "Send order_amount or items."}
             )
 
         if (

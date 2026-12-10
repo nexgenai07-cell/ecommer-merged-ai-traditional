@@ -4,9 +4,10 @@ from rest_framework import serializers
 from .models import Wishlist, WishlistItem
 from apps.products.models import Product
 from apps.products.card_stats import CardStatsMixin, card_stats_for_products
+from apps.products.serializers import SaleFieldsMixin
 
 
-class WishlistProductSerializer(CardStatsMixin, serializers.ModelSerializer):
+class WishlistProductSerializer(SaleFieldsMixin, CardStatsMixin, serializers.ModelSerializer):
     primary_image = serializers.SerializerMethodField()
     # in_stock is a model property already redefined as available_stock > 0
     # (see products/models.py Product.in_stock) — no change needed here.
@@ -27,6 +28,11 @@ class WishlistProductSerializer(CardStatsMixin, serializers.ModelSerializer):
     average_rating = serializers.SerializerMethodField()
     review_count = serializers.SerializerMethodField()
     total_sold = serializers.SerializerMethodField()
+
+    # NEW (Dec 2026 - sale campaigns): sale_price / final_price / sale.
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        return self._add_sale_fields(data, self._quote(instance))
 
     def get_category(self, obj):
         if obj.category:

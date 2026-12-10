@@ -7,6 +7,7 @@ from rest_framework import serializers
 from django.db.models import Avg, Sum
 from .models import Product, ProductImage, ProductVariant, ProductHistory, StockMovement
 from .card_stats import CardStatsMixin
+from .pricing import PriceBook
 
 
 # NEW (Production SKU validation spec, Sep 2026)
@@ -25,6 +26,35 @@ SKU_MAX_LENGTH = 25
 # never be used as a SKU, checked after uppercasing — so "null", "Null",
 # and "NULL" are all blocked alike.
 RESERVED_SKUS = {"NULL", "TEST", "ADMIN"}
+
+
+# NEW (Dec 2026 - sale campaigns): adds sale_price / final_price / sale.
+# `price` and `original_price` are NOT changed, so the admin edit form can
+# never save a temporary sale price as the real price.
+class SaleFieldsMixin:
+    def _quote(self, product, variant=None):
+        # One PriceBook per request, shared by every card / variant.
+        book = self.context.get("price_book")
+        if book is None:
+            book = self.context["price_book"] = PriceBook()
+        return book.quote(product, variant)
+
+    def _add_sale_fields(self, data, quote):
+        on_sale = quote.sale is not None
+        data["sale_price"] = str(quote.final) if on_sale else None
+        data["final_price"] = str(quote.final)
+        data["sale"] = (
+            {
+                "id": quote.sale.id,
+                "name": quote.sale.name,
+                "ends_at": serializers.DateTimeField().to_representation(quote.sale.ends_at),
+                "allow_coupons": quote.sale.allow_coupons,
+            }
+            if on_sale else None
+        )
+        if on_sale:
+            data["discount_percent"] = quote.percent_off
+        return data
 
 
 # Returns basic category information inside product responses.
@@ -59,7 +89,7 @@ class ProductImageSerializer(serializers.ModelSerializer):
 # UPDATED: ProductListSerializer with new stock fields
 # as per PDF Part 2 Item 5
 # ============================================================
-class ProductListSerializer(CardStatsMixin, serializers.ModelSerializer):
+class ProductListSerializer(SaleFieldsMixin, CardStatsMixin, serializers.ModelSerializer):
     primary_image = serializers.SerializerMethodField()
     category = serializers.SerializerMethodField()
 
@@ -120,6 +150,10 @@ class ProductListSerializer(CardStatsMixin, serializers.ModelSerializer):
             "review_count",
             "total_sold",
         ]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        return self._add_sale_fields(data, self._quote(instance))
 
     # Returns category details instead of only the category ID.
     def get_category(self, obj):
@@ -256,7 +290,7 @@ def _discount_percent(price, original_price):
 # total_stock / reserved_stock / is_active are admin-only — a customer
 # only ever gets available_stock + in_stock, same idea as price/profit
 # fields elsewhere in this file.
-class ProductVariantSerializer(serializers.ModelSerializer):
+class ProductVariantSerializer(SaleFieldsMixin, serializers.ModelSerializer):
     label = serializers.CharField(read_only=True)
     discount_percent = serializers.SerializerMethodField()
     available_stock = serializers.SerializerMethodField()
@@ -291,6 +325,7 @@ class ProductVariantSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
+        self._add_sale_fields(data, self._quote(instance.product, instance))
         if not _request_is_admin(self.context):
             for key in ("total_stock", "reserved_stock", "is_active"):
                 data.pop(key, None)
@@ -428,7 +463,7 @@ class ProductVariantWriteSerializer(serializers.ModelSerializer):
 # ============================================================
 # UPDATED: ProductDetailSerializer with new stock fields
 # ============================================================
-class ProductDetailSerializer(serializers.ModelSerializer):
+class ProductDetailSerializer(SaleFieldsMixin, serializers.ModelSerializer):
     images = ProductImageSerializer(many=True, read_only=True)
     category = serializers.SerializerMethodField()
 
@@ -507,6 +542,10 @@ class ProductDetailSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        return self._add_sale_fields(data, self._quote(instance))
 
     # Returns category details for the product detail page.
     def get_category(self, obj):

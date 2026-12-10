@@ -7,6 +7,7 @@ from django.db.models import Q
 from django.utils import timezone
 
 from .models import Discount
+from .pricing import coupon_discount
 from .discount_serializers import (
     DiscountSerializer,
     DiscountValidateSerializer,
@@ -208,7 +209,11 @@ class DiscountValidateView(APIView):
         discount = serializer.validated_data["discount"]
         order_amount = serializer.validated_data["order_amount"]
 
-        if discount.type == "percent":
+        lines = serializer.validated_data.get("lines")
+
+        if lines:
+            discount_amount = coupon_discount(discount, lines)
+        elif discount.type == "percent":
             discount_amount = (order_amount * discount.value) / 100
         else:
             discount_amount = discount.value

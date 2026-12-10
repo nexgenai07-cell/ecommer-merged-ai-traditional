@@ -668,10 +668,26 @@ class ProfitReportView(APIView):
             ),
         )
 
+        # NEW (Dec 2026 - sale campaigns): how much was given away through
+        # sale prices. Revenue above is already what customers paid per
+        # item, so this is shown separately and NOT subtracted again.
+        sale_money = items_qs.filter(original_unit_price__isnull=False).aggregate(
+            sale_discounts_given=Coalesce(
+                Sum(
+                    ExpressionWrapper(
+                        (F("original_unit_price") - F("price")) * F("quantity"),
+                        output_field=MONEY_FIELD,
+                    )
+                ),
+                Value(0), output_field=MONEY_FIELD,
+            )
+        )
+
         summary = {
             "total_orders": totals["total_orders"],
             **build_concept_metrics(totals),
             **order_money,
+            **sale_money,
         }
 
         trunc_fn = get_trunc_function(period)

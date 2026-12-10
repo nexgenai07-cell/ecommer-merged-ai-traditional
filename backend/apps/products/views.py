@@ -16,6 +16,7 @@ from .services import (
 from .models import Product, ProductImage, ProductHistory, ProductVariant, StockMovement
 from .card_stats import annotate_card_stats
 from .recommendations import get_recommended_products
+from .pricing import PriceBook
 from .serializers import (
     ProductListSerializer,
     ProductDetailSerializer,
@@ -383,6 +384,10 @@ class ProductViewSet(viewsets.ModelViewSet):
         return min_price_value, max_price_value, None
 
 
+    def _is_admin_request(self):
+        user = self.request.user
+        return bool(user.is_authenticated and getattr(user, 'role', None) == 'admin')
+
     @action(detail=False, methods=['get'], url_path='price-range')
     def price_range(self, request):
         """
@@ -401,10 +406,18 @@ class ProductViewSet(viewsets.ModelViewSet):
         """
         from math import ceil, floor
 
-        bounds = Product.objects.filter(
-            is_delete=False,
-            is_active=True,
-        ).aggregate(lowest=Min('price'), highest=Max('price'))
+        products = Product.objects.filter(is_delete=False, is_active=True)
+
+        # NEW (Dec 2026 - sale campaigns): customers get the range of what
+        # they actually pay; the admin panel keeps the regular price.
+        price_field = 'price'
+        if not self._is_admin_request():
+            products = PriceBook().annotate_effective_price(products)
+            price_field = 'effective_price'
+
+        bounds = products.aggregate(
+            lowest=Min(price_field), highest=Max(price_field)
+        )
 
         lowest = bounds['lowest']
         highest = bounds['highest']
@@ -490,11 +503,18 @@ class ProductViewSet(viewsets.ModelViewSet):
         if price_error is not None:
             return price_error
 
+        # NEW (Dec 2026 - sale campaigns): customers filter and sort by
+        # the sale price they see; the admin panel by the regular price.
+        price_field = 'price'
+        if not self._is_admin_request():
+            qs = PriceBook().annotate_effective_price(qs)
+            price_field = 'effective_price'
+
         if min_price_value is not None:
-            qs = qs.filter(price__gte=min_price_value)
+            qs = qs.filter(**{f'{price_field}__gte': min_price_value})
 
         if max_price_value is not None:
-            qs = qs.filter(price__lte=max_price_value)
+            qs = qs.filter(**{f'{price_field}__lte': max_price_value})
 
         # FIX (Cross-check, Sep 2026 — PDF Part 2 Item 5): this filter was
         # still reading the deprecated 'stock' field, which nothing in the
@@ -566,7 +586,9 @@ class ProductViewSet(viewsets.ModelViewSet):
         }
         ordering = request.query_params.get('ordering')
         if ordering in allowed_ordering_fields:
-            qs = qs.order_by(ordering)
+            if ordering.lstrip('-') == 'price':
+                ordering = ordering.replace('price', price_field)
+            qs = qs.order_by(ordering, 'id')
 
         # FIX (Bug 2): pagination ab standard list() jaisi hi hai.
         page = self.paginate_queryset(qs)

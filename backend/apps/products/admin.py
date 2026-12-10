@@ -1,7 +1,7 @@
 # PATH: apps/products/admin.py
 
 from django.contrib import admin
-from .models import Product, ProductImage, ProductVariant, ProductHistory, Discount, ProductDiscount, ProductStats
+from .models import Product, ProductImage, ProductVariant, ProductHistory, Discount, ProductDiscount, ProductStats, Sale, SaleItem
 
 
 class ProductImageInline(admin.TabularInline):
@@ -38,6 +38,20 @@ class DiscountAdmin(admin.ModelAdmin):
     list_display = ['id', 'code', 'type', 'value', 'is_active', 'start_date', 'end_date']
     search_fields = ['code']
     list_filter = ['is_active', 'type']
+
+
+class SaleItemInline(admin.TabularInline):
+    model = SaleItem
+    extra = 0
+
+
+@admin.register(Sale)
+class SaleAdmin(admin.ModelAdmin):
+    list_display = ['id', 'name', 'discount_type', 'discount_value', 'scope', 'starts_at', 'ends_at', 'is_active', 'allow_coupons', 'is_delete']
+    search_fields = ['name']
+    list_filter = ['is_active', 'scope']
+    filter_horizontal = ['categories']
+    inlines = [SaleItemInline]
 
 
 admin.site.register(ProductDiscount)

@@ -59,19 +59,31 @@ class Cart(models.Model):
             return f"Cart of {self.user.email}"
         return f"Cart of session {self.session_key}"
 
+    # NEW (Dec 2026 - sale campaigns): every line of this cart with its
+    # current price, loading the live sales only once.
+    def priced_items(self, book=None):
+        from apps.products.pricing import PriceBook
+
+        book = book or PriceBook()
+        return [
+            (item, book.quote(item.product, item.variant))
+            for item in self.items.select_related("product", "variant")
+        ]
+
+    def price_lines(self):
+        return [(quote, item.quantity) for item, quote in self.priced_items()]
+
     @property
     def subtotal(self):
-        return sum(item.total_price for item in self.items.all())
+        from apps.products.pricing import lines_subtotal
+
+        return lines_subtotal(self.price_lines())
 
     @property
     def discount_amount(self):
-        if not self.coupon:
-            return 0
+        from apps.products.pricing import coupon_discount
 
-        if self.coupon.type == "percent":
-            return round(self.subtotal * self.coupon.value / 100, 2)
-
-        return min(self.coupon.value, self.subtotal)
+        return coupon_discount(self.coupon, self.price_lines())
 
     @property
     def total(self):
@@ -98,13 +110,11 @@ class Cart(models.Model):
         if not (coupon.start_date <= now <= coupon.end_date):
             return "This coupon has expired or is not active yet."
 
-        if coupon.min_order_amount and self.subtotal < coupon.min_order_amount:
-            return (
-                f"Minimum order amount of Rs. "
-                f"{coupon.min_order_amount} required for this coupon."
-            )
+        # UPDATED (Dec 2026 - sale campaigns): minimum amount at sale
+        # prices, and at least one item the coupon may be used on.
+        from apps.products.pricing import coupon_lines_problem
 
-        return None
+        return coupon_lines_problem(coupon, self.price_lines())
 
     def remove_coupon_if_invalid(self):
         """Removes the coupon from this cart if it is no longer valid.
@@ -173,11 +183,13 @@ class CartItem(models.Model):
     # otherwise the product's price. Everything that adds up a cart
     # (subtotal, coupon minimum, checkout) must use this, never
     # product.price directly.
+    # UPDATED (Dec 2026 - sale campaigns): the sale price while a sale is
+    # live. For many lines use Cart.priced_items() (loads sales once).
     @property
     def unit_price(self):
-        if self.variant_id:
-            return self.variant.price
-        return self.product.price
+        from apps.products.pricing import unit_price_for
+
+        return unit_price_for(self.product, self.variant if self.variant_id else None)
 
     @property
     def total_price(self):

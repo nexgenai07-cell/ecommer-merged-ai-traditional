@@ -55,6 +55,7 @@ class ProfitReportBucketSerializer(ConceptMetricsSerializer):
 class ProfitReportSummarySerializer(ConceptMetricsSerializer):
     total_orders = serializers.IntegerField()
     discounts_given = serializers.DecimalField(max_digits=14, decimal_places=2)
+    sale_discounts_given = serializers.DecimalField(max_digits=14, decimal_places=2)
     shipping_collected = serializers.DecimalField(max_digits=14, decimal_places=2)
 
 

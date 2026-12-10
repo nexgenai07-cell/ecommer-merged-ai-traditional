@@ -7,6 +7,9 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ('products', '0017_review'),
+        # The constraint below uses is_delete, which 0009 adds. Without
+        # this line a fresh database can run 0018 before 0009 and fail.
+        ('products', '0009_discount_is_delete'),
     ]
 
     operations = [

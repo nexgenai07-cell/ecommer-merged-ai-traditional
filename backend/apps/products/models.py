@@ -510,6 +510,71 @@ class ProductDiscount(models.Model):
         unique_together = ['discount', 'product']
 
 
+# ============================================================
+# NEW (Dec 2026 - sale campaigns): Eid / 14 August / winter sale etc.
+# Unlike Discount (a coupon CODE the customer types), a Sale applies
+# automatically between starts_at and ends_at. Product.price is never
+# overwritten - the sale price is calculated on read (see pricing.py),
+# so prices go back to normal by themselves when the sale ends.
+# ============================================================
+class Sale(models.Model):
+    TYPE_CHOICES = [
+        ("percent", "Percentage"),
+        ("fixed", "Fixed Amount"),
+    ]
+    SCOPE_CHOICES = [
+        ("all", "Whole store"),
+        ("categories", "Selected categories"),
+        ("products", "Selected products"),
+    ]
+
+    store = models.ForeignKey("stores.Store", on_delete=models.CASCADE, related_name="sales")
+    name = models.CharField(max_length=120)
+    subtitle = models.CharField(max_length=200, blank=True, default="")
+    banner = CloudinaryField("image", blank=True, null=True)
+
+    discount_type = models.CharField(max_length=10, choices=TYPE_CHOICES)
+    discount_value = models.DecimalField(max_digits=10, decimal_places=2)
+    scope = models.CharField(max_length=12, choices=SCOPE_CHOICES)
+    categories = models.ManyToManyField("categories.Category", blank=True, related_name="sales")
+
+    starts_at = models.DateTimeField()
+    ends_at = models.DateTimeField()
+    is_active = models.BooleanField(default=True)  # False = paused by admin
+    is_delete = models.BooleanField(default=False)
+    # False (default) = coupon codes do not apply to items bought in this
+    # sale. True = a coupon can be used on top of the sale price.
+    allow_coupons = models.BooleanField(default=False)
+    # Higher priority = shown first on the home page banner.
+    priority = models.PositiveIntegerField(default=0)
+
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = "sales"
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=["is_delete", "is_active", "starts_at", "ends_at"], name="sales_live_idx")]
+
+    def __str__(self):
+        return self.name
+
+
+# Products picked for a "products" scope sale.
+class SaleItem(models.Model):
+    sale = models.ForeignKey(Sale, on_delete=models.CASCADE, related_name="items")
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="sale_items")
+    # Empty = the sale's own discount_value. Same type (percent / fixed).
+    discount_value = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+
+    class Meta:
+        db_table = "sale_items"
+        ordering = ["id"]
+        constraints = [
+            models.UniqueConstraint(fields=["sale", "product"], name="unique_product_per_sale"),
+        ]
+
+
 # Stores daily sales statistics for each product.
 class ProductStats(models.Model):
     product       = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='stats')

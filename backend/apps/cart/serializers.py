@@ -4,6 +4,9 @@ from rest_framework import serializers
 from .models import Cart, CartItem
 from apps.products.models import Product, ProductVariant
 from apps.products.card_stats import CardStatsMixin, card_stats_for_products
+from apps.products.pricing import (
+    PriceBook, coupon_discount, coupon_eligible_subtotal, lines_subtotal,
+)
 
 
 class CartProductSerializer(CardStatsMixin, serializers.ModelSerializer):
@@ -107,11 +110,19 @@ class CartItemSerializer(serializers.ModelSerializer):
     # field name exactly (API 32 — Get Cart).
     total_price = serializers.SerializerMethodField()
 
+    # NEW (Dec 2026 - sale campaigns): unit_price / total_price are the
+    # sale price while a sale is live. regular_unit_price is the price to
+    # strike through; sale is null for a line that is not on sale.
+    regular_unit_price = serializers.SerializerMethodField()
+    discount_percent = serializers.SerializerMethodField()
+    sale = serializers.SerializerMethodField()
+
     class Meta:
         model = CartItem
         fields = [
             'id', 'product', 'variant', 'image', 'quantity',
             'unit_price', 'total_price',
+            'regular_unit_price', 'discount_percent', 'sale',
             'available_stock', 'is_available',
             'created_at',
         ]
@@ -122,11 +133,34 @@ class CartItemSerializer(serializers.ModelSerializer):
     def get_image(self, obj):
         return _cart_item_image_url(obj)
 
+    def _quote(self, obj):
+        quotes = self.context.get("quotes") or {}
+        if obj.id in quotes:
+            return quotes[obj.id]
+        return PriceBook().quote(obj.product, obj.variant if obj.variant_id else None)
+
     def get_unit_price(self, obj):
-        return obj.unit_price
+        return self._quote(obj).final
 
     def get_total_price(self, obj):
-        return obj.total_price
+        return self._quote(obj).final * obj.quantity
+
+    def get_regular_unit_price(self, obj):
+        return self._quote(obj).regular
+
+    def get_discount_percent(self, obj):
+        return self._quote(obj).percent_off
+
+    def get_sale(self, obj):
+        sale = self._quote(obj).sale
+        if sale is None:
+            return None
+        return {
+            "id": sale.id,
+            "name": sale.name,
+            "ends_at": serializers.DateTimeField().to_representation(sale.ends_at),
+            "allow_coupons": sale.allow_coupons,
+        }
 
     def get_available_stock(self, obj):
         return obj.available_stock
@@ -153,9 +187,16 @@ class CartSerializer(serializers.ModelSerializer):
     # nested object (or null when no coupon is applied).
     coupon = serializers.SerializerMethodField()
 
+    # NEW (Dec 2026 - sale campaigns)
+    sale_savings = serializers.SerializerMethodField()
+    coupon_eligible_subtotal = serializers.SerializerMethodField()
+
     class Meta:
         model = Cart
-        fields = ['id', 'items', 'coupon', 'subtotal', 'discount_amount', 'total', 'created_at', 'updated_at']
+        fields = [
+            'id', 'items', 'coupon', 'subtotal', 'discount_amount', 'total',
+            'sale_savings', 'coupon_eligible_subtotal', 'created_at', 'updated_at',
+        ]
 
     # NEW (Oct 2026): rating / review / sold numbers for every product in
     # the cart are loaded ONCE here and shared with the nested product
@@ -166,22 +207,29 @@ class CartSerializer(serializers.ModelSerializer):
         self._context["card_stats"] = card_stats_for_products(
             item.product_id for item in instance.items.all()
         )
+        # Price every line once, shared by the items and the totals.
+        priced = instance.priced_items()
+        self._context["quotes"] = {item.id: quote for item, quote in priced}
+        self._priced = priced
         return super().to_representation(instance)
 
+    def _lines(self, obj):
+        priced = getattr(self, "_priced", None)
+        if priced is None:
+            priced = obj.priced_items()
+        return [(quote, item.quantity) for item, quote in priced]
+
     def get_subtotal(self, obj):
-        # UPDATED (Oct 2026 — product variants): item.total_price uses the
-        # variant's price when one was picked.
-        return sum(item.total_price for item in obj.items.all())
+        return lines_subtotal(self._lines(obj))
 
     def get_discount_amount(self, obj):
-        subtotal = self.get_subtotal(obj)
-        if not obj.coupon:
-            return 0
-        if obj.coupon.type == 'percent':
-            amount = (subtotal * obj.coupon.value) / 100
-        else:
-            amount = obj.coupon.value
-        return min(amount, subtotal)
+        return coupon_discount(obj.coupon, self._lines(obj))
+
+    def get_sale_savings(self, obj):
+        return sum((q.regular - q.final) * qty for q, qty in self._lines(obj))
+
+    def get_coupon_eligible_subtotal(self, obj):
+        return coupon_eligible_subtotal(self._lines(obj))
 
     def get_total(self, obj):
         return self.get_subtotal(obj) - self.get_discount_amount(obj)

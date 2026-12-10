@@ -50,6 +50,9 @@ from .serializers import (
 
 from apps.cart.models import Cart
 from apps.products.models import Product, ProductVariant, StockMovement, Discount
+from apps.products.pricing import (
+    PriceBook, unit_price_for, coupon_discount, coupon_lines_problem,
+)
 from apps.products.services import (
     check_low_stock_notification,
     sync_product_stock_from_variants,
@@ -155,9 +158,7 @@ class _BuyNowItem:
 
     @property
     def unit_price(self):
-        if self.variant is not None:
-            return self.variant.price
-        return self.product.price
+        return unit_price_for(self.product, self.variant)
 
 
 # ============================================================
@@ -742,7 +743,7 @@ def suggest_alternatives_for_order(order):
                     "id": alt.id,
                     "name": alt.name,
                     "primary_image": primary_image_url,
-                    "price": str(alt.price),
+                    "price": str(unit_price_for(alt)),
                     "available_stock": alt.computed_available_stock,
                 }
             )
@@ -766,7 +767,7 @@ class CheckoutView(APIView):
     # exactly (same rules, same error messages) so every entry point that
     # can apply a coupon behaves identically. Returns (discount, None) on
     # success, or (None, Response(...)) with the 400 to return as-is.
-    def _resolve_coupon(self, coupon_code, subtotal):
+    def _resolve_coupon(self, coupon_code, lines):
         try:
             discount = Discount.objects.get(
                 code=coupon_code,
@@ -785,15 +786,11 @@ class CheckoutView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if discount.min_order_amount and subtotal < discount.min_order_amount:
+        # UPDATED (Dec 2026 - sale campaigns): minimum amount + sale items.
+        problem = coupon_lines_problem(discount, lines)
+        if problem:
             return None, Response(
-                {
-                    "error": (
-                        f"Minimum order amount of Rs. "
-                        f"{discount.min_order_amount} required for this "
-                        f"coupon."
-                    )
-                },
+                {"error": problem},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
@@ -871,12 +868,13 @@ class CheckoutView(APIView):
                 buy_now_quantity = data.get("buy_now_quantity") or 1
                 # UPDATED (Oct 2026 — product variants): the picked
                 # variant's own price when there is one.
-                buy_now_subtotal = (
-                    buy_now_variant.price if buy_now_variant else buy_now_product.price
-                ) * buy_now_quantity
+                buy_now_lines = [(
+                    PriceBook().quote(buy_now_product, buy_now_variant),
+                    buy_now_quantity,
+                )]
 
                 checkout_coupon, coupon_error = self._resolve_coupon(
-                    coupon_code, buy_now_subtotal
+                    coupon_code, buy_now_lines
                 )
                 if coupon_error:
                     return coupon_error
@@ -899,20 +897,22 @@ class CheckoutView(APIView):
             if coupon_code:
                 # UPDATED (Oct 2026 — product variants): item.total_price
                 # uses the variant's price when one was picked.
-                coupon_check_subtotal = sum(
-                    item.total_price
+                # UPDATED (Dec 2026 - sale campaigns): sale prices.
+                price_book = PriceBook()
+                coupon_check_lines = [
+                    (price_book.quote(item.product, item.variant), item.quantity)
                     for item in cart.items.select_related("product", "variant")
-                )
+                ]
 
-                coupon_discount, coupon_error = self._resolve_coupon(
-                    coupon_code, coupon_check_subtotal
+                new_coupon, coupon_error = self._resolve_coupon(
+                    coupon_code, coupon_check_lines
                 )
                 if coupon_error:
                     return coupon_error
 
-                cart.coupon = coupon_discount
+                cart.coupon = new_coupon
                 cart.save()
-                checkout_coupon = coupon_discount
+                checkout_coupon = new_coupon
 
             # NEW (Sep 2026 — coupon re-check): a coupon that was applied
             # earlier on the cart page (and no new coupon_code was sent
@@ -1348,27 +1348,29 @@ class CheckoutView(APIView):
             # CALCULATE ORDER TOTAL
             # ============================================================
 
-            # UPDATED (Oct 2026 — product variants): unit_price is the
-            # picked variant's price, or the product's when it has none.
-            subtotal = sum(
-                item.unit_price * item.quantity
+            # UPDATED (Dec 2026 - sale campaigns): every line is priced
+            # here, on the server, from the locked rows and the sales live
+            # right now. Nothing the cart or the browser says about price
+            # is trusted. The same quotes are saved on the order items.
+            price_book = PriceBook()
+            quotes = [
+                price_book.quote(
+                    locked_products[item.product_id],
+                    locked_variants[item.variant_id] if item.variant_id else None,
+                )
                 for item in cart_items
+            ]
+            subtotal = sum(
+                quote.final * item.quantity
+                for item, quote in zip(cart_items, quotes)
             )
 
-            discount_amount = 0
-
-            if checkout_coupon:
-                if checkout_coupon.type == "percent":
-                    discount_amount = (
-                        subtotal * checkout_coupon.value
-                    ) / 100
-                else:
-                    discount_amount = checkout_coupon.value
-
-                discount_amount = min(
-                    discount_amount,
-                    subtotal,
-                )
+            # UPDATED (Dec 2026 - sale campaigns): only eligible lines are
+            # discounted - same function the cart page uses.
+            discount_amount = coupon_discount(
+                checkout_coupon,
+                [(quote, item.quantity) for item, quote in zip(cart_items, quotes)],
+            )
 
             # NEW (Shipping cost fix — Sep 2026): shipping_method is
             # required by CheckoutSerializer ("standard" or "express").
@@ -1461,7 +1463,7 @@ class CheckoutView(APIView):
             # CREATE ORDER ITEMS
             # ============================================================
 
-            for item in cart_items:
+            for item, quote in zip(cart_items, quotes):
                 # UPDATED (Oct 2026 — product variants): price is the
                 # variant's price (snapshot) and the variant itself is
                 # saved on the item — stock is reserved / deducted /
@@ -1480,9 +1482,11 @@ class CheckoutView(APIView):
                     variant=variant,
                     variant_label=variant.label if variant is not None else "",
                     product_name=item_name,
-                    price=item.unit_price,
+                    price=quote.final,
                     quantity=item.quantity,
-                    total_price=item.unit_price * item.quantity,
+                    total_price=quote.final * item.quantity,
+                    original_unit_price=quote.regular if quote.sale else None,
+                    sale_name=quote.sale.name if quote.sale else "",
                 )
 
             # ============================================================

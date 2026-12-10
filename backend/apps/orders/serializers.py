@@ -163,6 +163,9 @@ class OrderItemSerializer(serializers.ModelSerializer):
             "price",
             "quantity",
             "total_price",
+            # NEW (Dec 2026 - sale campaigns): null / "" if not on sale.
+            "original_unit_price",
+            "sale_name",
         ]
 
     def get_product_image(self, obj):
