@@ -56,6 +56,7 @@ from apps.products.services import (
 )
 from apps.stores.models import Store
 from apps.users.permissions import IsAdmin, IsCustomer
+from apps.users.phone_validation import same_phone
 
 # FIX (Sep 2026 — Dashboard revenue not updating after status change):
 # DashboardView (apps/analytics/dashboard_views.py) caches its response
@@ -1093,6 +1094,24 @@ class CheckoutView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # NEW (Dec 2026 - "new things" #7): optional alternative number.
+        # Format is already validated by CheckoutSerializer; here it must
+        # also differ from the main number (account phone or the phone of
+        # the address being used - 03001234567 == +923001234567).
+        alternative_phone = (data.get("alternative_phone") or "").strip()
+        if alternative_phone and (
+            same_phone(alternative_phone, contact_phone)
+            or same_phone(alternative_phone, getattr(request.user, "phone", None))
+        ):
+            return Response(
+                {
+                    "alternative_phone": [
+                        "Alternative number must be different from your main phone number."
+                    ]
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         # ============================================================
         # NEW (Sep 2026 — checkout phone re-verification): if the
         # customer typed a phone number MANUALLY at checkout that is
@@ -1423,6 +1442,7 @@ class CheckoutView(APIView):
                 city=city,
                 postal_code=postal_code,
                 contact_phone=contact_phone,
+                alternative_phone=alternative_phone,
                 notes=data.get("notes", ""),
             )
 
@@ -1733,6 +1753,9 @@ class OrderListView(generics.ListAPIView):
     server-side instead of the frontend fetching every page and
     filtering in the browser. Mirrors AdminOrderFilterView's status
     handling, including the same "pending" -> "pending_payment" alias.
+
+    NEW (Dec 2026): ?status=rejected returns orders whose QR payment proof
+    was rejected (see the filter below). Tab counts: GET /orders/status-counts/.
     """
     serializer_class = OrderListSerializer
     permission_classes = [permissions.IsAuthenticated]
@@ -1750,6 +1773,7 @@ class OrderListView(generics.ListAPIView):
             Order.objects.filter(
                 customer__user=self.request.user
             )
+            .select_related("payment")
             .prefetch_related(
                 Prefetch(
                     "items",
@@ -1775,7 +1799,16 @@ class OrderListView(generics.ListAPIView):
             # order status is "pending_payment".
             if status_param == "pending":
                 status_param = "pending_payment"
-            qs = qs.filter(status=status_param)
+
+            # NEW (Dec 2026 - "new things" #8): "rejected" is not an
+            # Order.status - it means the order's QR payment proof was
+            # rejected (Payment.status == "rejected"), whatever the order
+            # status is (pending_payment while re-upload is still allowed,
+            # cancelled after the 3rd rejection).
+            if status_param == "rejected":
+                qs = qs.filter(payment__status="rejected")
+            else:
+                qs = qs.filter(status=status_param)
 
         # UPDATED (Sep 2026): start_date/end_date now validated in one
         # shared place — start_date after end_date (equal is fine) or a

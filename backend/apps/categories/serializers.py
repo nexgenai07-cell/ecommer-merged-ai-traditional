@@ -2,6 +2,7 @@
 
 from rest_framework import serializers
 from .models import Category
+from .remote_image import download_image_from_url
 
 
 class OptionalBooleanField(serializers.BooleanField):
@@ -18,6 +19,13 @@ class OptionalBooleanField(serializers.BooleanField):
 class CategorySerializer(serializers.ModelSerializer):
     image = serializers.ImageField(required=False)
     image_url = serializers.SerializerMethodField(read_only=True)
+    # NEW (Bug 6): kisi bhi website se drag-drop ki gayi image ka URL.
+    # Backend khud download karke Cloudinary par upload karta hai.
+    remote_image_url = serializers.URLField(
+        write_only=True,
+        required=False,
+        allow_blank=True,
+    )
     product_count = serializers.SerializerMethodField()
     is_active = OptionalBooleanField(required=False)
 
@@ -29,6 +37,7 @@ class CategorySerializer(serializers.ModelSerializer):
             "description",
             "image",
             "image_url",
+            "remote_image_url",
             "is_active",
             "product_count",
             "created_at",
@@ -47,6 +56,15 @@ class CategorySerializer(serializers.ModelSerializer):
 
     def get_product_count(self, obj):
         return obj.products.filter(is_active=True).count()
+
+    def validate(self, attrs):
+        remote_url = attrs.pop("remote_image_url", None)
+
+        # Agar asli file bhi aayi hai to wohi use hogi, URL ignore.
+        if remote_url and not attrs.get("image"):
+            attrs["image"] = download_image_from_url(remote_url)
+
+        return attrs
 
     def create(self, validated_data):
         request = self.context["request"]
@@ -70,4 +88,3 @@ class CategorySerializer(serializers.ModelSerializer):
             )
 
         return value
-   

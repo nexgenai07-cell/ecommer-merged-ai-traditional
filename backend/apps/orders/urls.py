@@ -15,7 +15,7 @@ from .views import (
     AdminOrderStatusUpdateView,
     AdminOrderFilterView,
 )
-from .customer_stats_views import MyOrderStatsView
+from .customer_stats_views import MyOrderStatsView, MyOrderStatusCountsView
 from .otp_views import SendCheckoutOTPView, VerifyCheckoutOTPView
 from .return_views import (
     CreateReturnView,
@@ -68,6 +68,13 @@ urlpatterns = [
     # that pattern matches any string, "stats/" would otherwise be
     # swallowed by it and never reach MyOrderStatsView.
     path("stats/", MyOrderStatsView.as_view(), name="order-stats"),
+    # NEW (Dec 2026): My Orders tab counts - must also stay ABOVE
+    # "<str:order_number>/" for the same reason as "stats/" above.
+    path(
+        "status-counts/",
+        MyOrderStatusCountsView.as_view(),
+        name="order-status-counts",
+    ),
     path("", OrderListView.as_view(), name="order-list"),
     path(
         "<str:order_number>/",

@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation
 from rest_framework import viewsets, permissions, status, filters
 from rest_framework.decorators import action
 from rest_framework.response import Response
+from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.parsers import MultiPartParser, FormParser
 from django.db.models import Q, F, Case, When, Value, IntegerField, Min, Max
 
@@ -14,6 +15,7 @@ from .services import (
 )
 from .models import Product, ProductImage, ProductHistory, ProductVariant, StockMovement
 from .card_stats import annotate_card_stats
+from .recommendations import get_recommended_products
 from .serializers import (
     ProductListSerializer,
     ProductDetailSerializer,
@@ -24,6 +26,7 @@ from .serializers import (
     LowStockProductSerializer,
     StockAdjustSerializer,
 )
+from apps.categories.remote_image import download_image_from_url
 from apps.users.permissions import IsAdmin
 from apps.ai.audit import log_manual_admin_action as log_admin_action
 from core.pagination import StandardResultsPagination
@@ -42,8 +45,9 @@ class ProductViewSet(viewsets.ModelViewSet):
     GET    /api/v1/products/suggestions/ -> navbar type-ahead dropdown (anyone)
     GET    /api/v1/products/low-stock/   -> below threshold (admin only)
     GET    /api/v1/products/{id}/related/ -> "You May Also Like" cards (anyone)
+    GET    /api/v1/products/cart-suggestions/?product_ids=1,2 -> cart page "You Might Also Like" (anyone)
 
-    POST   /api/v1/products/{id}/images/                       -> add image (admin only); optional form field "color" = a variant color of this product
+    POST   /api/v1/products/{id}/images/                       -> add image (admin only); form field "image" (file) OR "image_url" (any website's image URL); optional form field "color" = a variant color of this product
     PATCH  /api/v1/products/{id}/images/{image_id}/             -> move an image to another color / back to general (admin only)
     DELETE /api/v1/products/{id}/images/{image_id}/             -> remove image (admin only)
     PUT    /api/v1/products/{id}/images/{image_id}/set-primary/ -> set primary within the image's color group (admin only)
@@ -79,7 +83,7 @@ class ProductViewSet(viewsets.ModelViewSet):
             'images'
         )
 
-        if self.action in ['list', 'retrieve', 'search', 'suggestions', 'related']:
+        if self.action in ['list', 'retrieve', 'search', 'suggestions', 'related', 'cart_suggestions']:
             if not (
                 self.request.user.is_authenticated
                 and self.request.user.role == 'admin'
@@ -91,7 +95,7 @@ class ProductViewSet(viewsets.ModelViewSet):
         # (correlated subqueries - no joins), so filters, ordering,
         # distinct() and pagination behave exactly as before and a page of
         # products costs no extra query per product.
-        if self.action in ['list', 'search', 'suggestions', 'related']:
+        if self.action in ['list', 'search', 'suggestions', 'related', 'cart_suggestions']:
             qs = annotate_card_stats(qs)
 
         return qs
@@ -106,7 +110,7 @@ class ProductViewSet(viewsets.ModelViewSet):
         return ProductDetailSerializer
 
     def get_permissions(self):
-        if self.action in ['list', 'retrieve', 'search', 'suggestions', 'related', 'price_range']:
+        if self.action in ['list', 'retrieve', 'search', 'suggestions', 'related', 'cart_suggestions', 'price_range']:
             return [permissions.AllowAny()]
         return [permissions.IsAuthenticated(), IsAdmin()]
 
@@ -162,9 +166,17 @@ class ProductViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        product = serializer.save()
-
+        # NEW (Dec 2026 - "new things" #2): image file ki jagah "image_url"
+        # bhi chalta hai (kisi bhi website ki image). Download product save
+        # hone se PEHLE hota hai, taake URL kharab ho to adha-bana product
+        # na bache (retry par duplicate na bane).
         image = request.FILES.get("image")
+        if not image:
+            image, error = self._remote_image_from_request(request)
+            if error:
+                return error
+
+        product = serializer.save()
 
         if image:
             ProductImage.objects.create(
@@ -623,39 +635,62 @@ class ProductViewSet(viewsets.ModelViewSet):
         """
         GET /api/v1/products/{id}/related/?limit=4  ("You May Also Like", anyone)
 
-        NEW (Dec 2026 - product detail page). Returns up to `limit`
-        (default 4, max 12) active products, never the product itself:
-          only products from the SAME category (a product with no
-          category gets an empty list). In-stock products come before
-          out-of-stock ones, then best sellers, then newest. Same card shape as the product
-        list (price, discount_percent, average_rating, review_count,
-        total_sold, primary image ...). Not paginated.
+        UPDATED (Dec 2026 - Bug 14): pehle sirf SAME category ke products
+        aate the (category mein ek hi product ho to list khali). Ab
+        get_recommended_products() use hota hai:
+          1. related categories ke products (Category.related_categories -
+             jaise Mobile -> Covers, Dress -> Shoes)
+          2. same category ke baqi products
+          3. store ke best sellers / newest (list kabhi khali nahi)
+        Product khud kabhi list mein nahi aata. Same card shape as the
+        product list. Not paginated.
         """
         product = self.get_object()
+        limit = self._parse_suggestion_limit(request)
 
+        picked = get_recommended_products(
+            self.get_queryset(), [product], limit
+        )
+
+        serializer = ProductListSerializer(
+            picked, many=True, context=self.get_serializer_context()
+        )
+        return Response(serializer.data)
+
+    def _parse_suggestion_limit(self, request):
         try:
             limit = int(request.query_params.get('limit', 4))
         except (TypeError, ValueError):
             limit = 4
-        limit = max(1, min(limit, 12))
+        return max(1, min(limit, 12))
 
-        base = (
-            self.get_queryset()
-            .filter(is_active=True)
-            .exclude(pk=product.pk)
-            .annotate(
-                _out_of_stock=Case(
-                    When(total_stock__gt=F('reserved_stock'), then=Value(0)),
-                    default=Value(1),
-                    output_field=IntegerField(),
-                )
-            )
-            .order_by('_out_of_stock', '-_card_total_sold', '-created_at')
+    @action(detail=False, methods=['get'], url_path='cart-suggestions')
+    def cart_suggestions(self, request):
+        """
+        GET /api/v1/products/cart-suggestions/?product_ids=63,64&limit=4
+        (cart page "You Might Also Like", anyone - guest cart bhi chalta hai)
+
+        NEW (Dec 2026 - Bug 14): cart ke SAARE products ko dekh kar
+        suggestions deta hai (related categories -> same category -> best
+        sellers). Cart mein jo products pehle se hain wo suggest nahi hote.
+        product_ids na ho (khali cart) to store ke best sellers milte hain.
+        """
+        limit = self._parse_suggestion_limit(request)
+
+        ids = []
+        for raw in request.query_params.getlist('product_ids'):
+            for value in raw.split(','):
+                value = value.strip()
+                if value.isdigit():
+                    ids.append(int(value))
+
+        sources = list(
+            Product.objects.filter(pk__in=ids, is_delete=False)
+        ) if ids else []
+
+        picked = get_recommended_products(
+            self.get_queryset(), sources, limit
         )
-
-        picked = []
-        if product.category_id:
-            picked = list(base.filter(category_id=product.category_id)[:limit])
 
         serializer = ProductListSerializer(
             picked, many=True, context=self.get_serializer_context()
@@ -788,6 +823,24 @@ class ProductViewSet(viewsets.ModelViewSet):
     # can ever show), and is stored with the variant's own spelling /
     # casing so it always matches. Blank / missing = a general image.
     # Returns (color, error_response_or_None).
+    # NEW (Dec 2026 - "new things" #2): product image kisi website ke URL se.
+    # Server khud download karta hai (browser CORS ka masla nahi), SSRF /
+    # size / content-type checks apps/categories/remote_image.py mein hain.
+    def _remote_image_from_request(self, request):
+        """Returns (file, None), (None, None) agar image_url diya hi nahi,
+        ya (None, error_response)."""
+        url = (request.data.get('image_url') or '').strip()
+        if not url:
+            return None, None
+        try:
+            return download_image_from_url(url), None
+        except DRFValidationError as exc:
+            detail = exc.detail
+            message = detail[0] if isinstance(detail, list) and detail else detail
+            return None, Response(
+                {'error': str(message)}, status=status.HTTP_400_BAD_REQUEST
+            )
+
     def _resolve_image_color(self, product, raw_color):
         raw_color = (raw_color or "").strip()
         if not raw_color:
@@ -823,6 +876,8 @@ class ProductViewSet(viewsets.ModelViewSet):
     def upload_image(self, request, pk=None):
         """
         POST /api/v1/products/{id}/images/ — multipart form, field name: image
+        (file) OR image_url (kisi bhi website ki image ka URL; server
+        download karke Cloudinary par save karta hai).
 
         Optional form field `color`: attach the image to one color of this
         product (must match a variant color, e.g. "Black"). Leave it out
@@ -832,7 +887,12 @@ class ProductViewSet(viewsets.ModelViewSet):
         image_file = request.FILES.get('image')
 
         if not image_file:
-            return Response({'error': 'No image file provided.'}, status=status.HTTP_400_BAD_REQUEST)
+            image_file, error = self._remote_image_from_request(request)
+            if error:
+                return error
+
+        if not image_file:
+            return Response({'error': 'No image file or image_url provided.'}, status=status.HTTP_400_BAD_REQUEST)
 
         color, error = self._resolve_image_color(product, request.data.get('color'))
         if error:

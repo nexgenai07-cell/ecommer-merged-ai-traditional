@@ -48,3 +48,25 @@ class Store(models.Model):
 
     def __str__(self):
         return self.name
+
+
+class AdminOnboardingState(models.Model):
+    """
+    NEW (Dec 2026 - admin setup guide): har admin ka apna "Get your store
+    ready" card dismiss karne ka record. Steps ka done/pending status yahan
+    store nahi hota - wo har baar live DB se nikalta hai
+    (apps/stores/onboarding.py). Per-user hai kyunke store ke multiple
+    admins hain aur ek ke dismiss karne se doosre ka card nahi chhupna chahiye.
+    """
+    user = models.OneToOneField(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name='onboarding_state',
+    )
+    dismissed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        db_table = 'admin_onboarding_states'
+
+    def __str__(self):
+        return f'onboarding state for user {self.user_id}'

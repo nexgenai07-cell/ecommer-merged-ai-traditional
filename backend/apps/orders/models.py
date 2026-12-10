@@ -268,6 +268,12 @@ class Order(models.Model):
     # silently falling back to whatever happens to be on the user's account.
     contact_phone = models.CharField(max_length=20, blank=True, default="")
 
+    # NEW (Dec 2026 - "new things" #7): optional second number the customer
+    # can give at checkout (rider / admin ko ye bhi dikhta hai). Format
+    # check CheckoutSerializer.validate_alternative_phone mein hota hai
+    # (03XXXXXXXXX ya +923XXXXXXXXX). Verification nahi hoti.
+    alternative_phone = models.CharField(max_length=20, blank=True, default="")
+
     tracking_number = models.CharField(
         max_length=100,
         null=True,

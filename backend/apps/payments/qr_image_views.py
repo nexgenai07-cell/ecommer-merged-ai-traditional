@@ -15,6 +15,7 @@ from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from apps.notifications.live_events import PUBLIC_GROUP, push
 from apps.stores.models import Store
 from apps.users.permissions import IsAdmin
 
@@ -23,6 +24,32 @@ MAX_QR_IMAGE_BYTES = 5 * 1024 * 1024  # 5 MB
 
 def _get_store():
     return Store.objects.first()
+
+
+def _broadcast_qr_update(store):
+    """
+    NEW (Dec 2026 - Bug 16): admin ne QR image replace/remove ki to jin
+    customers ka payment page khula hai unhe bina refresh ke nayi image
+    mile.
+
+    Event: "payment_qr_update"  (WebSocket ws/live/, group live_public)
+    Data : {"store_id": ..., "updated_at": "<iso>"}
+
+    Image ka URL jaan-boojh ke event mein nahi bheja: GET
+    /payments/qr/image/ login maangta hai, aur live_public group mein
+    anonymous visitors bhi hote hain. Frontend event milne par us
+    endpoint ko dobara fetch karta hai (wahi nayi URL deta hai).
+    push() kabhi exception raise nahi karta aur DB commit ke baad hi
+    bhejta hai, isliye upload kabhi fail nahi hoga.
+    """
+    push(
+        PUBLIC_GROUP,
+        "payment_qr_update",
+        {
+            "store_id": store.id,
+            "updated_at": store.updated_at.isoformat() if store.updated_at else None,
+        },
+    )
 
 
 class PaymentQRUploadSerializer(serializers.Serializer):
@@ -144,6 +171,8 @@ class AdminStorePaymentQRView(APIView):
             except Exception:
                 pass
 
+        _broadcast_qr_update(store)
+
         return Response(_qr_payload(request, store))
 
     put = post
@@ -160,5 +189,6 @@ class AdminStorePaymentQRView(APIView):
                 pass
             store.payment_qr_image = None
             store.save(update_fields=["payment_qr_image", "updated_at"])
+            _broadcast_qr_update(store)
 
         return Response(_qr_payload(request, store))

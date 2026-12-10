@@ -6,6 +6,7 @@ from datetime import timedelta
 from rest_framework import serializers
 from .models import Customer, Order, OrderItem, OrderStatusHistory, Payment
 from .locations import check_city_province
+from apps.users.phone_validation import validate_pk_phone
 
 # Pakistani mobile/landline numbers: optional +92 or leading 0, then 9-11
 # digits. Kept permissive on purpose (spaces/dashes stripped before check)
@@ -354,6 +355,16 @@ class OrderListSerializer(serializers.ModelSerializer):
     # "Return" option for this order (see order_can_return above).
     can_return = serializers.SerializerMethodField()
 
+    # NEW (Dec 2026 - "new things" #8): My Orders "Rejected" tab. An order is
+    # "rejected" when its QR payment proof was rejected by an admin
+    # (Payment.status == "rejected"). After the 1st/2nd rejection the order
+    # stays pending_payment (customer must re-upload); after the 3rd it is
+    # auto-cancelled - both still have payment.status == "rejected".
+    payment_status = serializers.SerializerMethodField()
+    is_rejected = serializers.SerializerMethodField()
+    rejection_count = serializers.SerializerMethodField()
+    rejection_reason = serializers.SerializerMethodField()
+
     class Meta:
         model = Order
         fields = [
@@ -364,6 +375,10 @@ class OrderListSerializer(serializers.ModelSerializer):
             "shipping_method",
             "shipping_cost",
             "status",
+            "payment_status",
+            "is_rejected",
+            "rejection_count",
+            "rejection_reason",
             "item_count",
             "created_at",
             "items",
@@ -380,6 +395,24 @@ class OrderListSerializer(serializers.ModelSerializer):
 
     def get_can_return(self, obj):
         return order_can_return(obj)
+
+    def get_payment_status(self, obj):
+        payment = getattr(obj, "payment", None)
+        return payment.status if payment else None
+
+    def get_is_rejected(self, obj):
+        payment = getattr(obj, "payment", None)
+        return bool(payment and payment.status == "rejected")
+
+    def get_rejection_count(self, obj):
+        payment = getattr(obj, "payment", None)
+        return payment.qr_rejection_count if payment else 0
+
+    def get_rejection_reason(self, obj):
+        payment = getattr(obj, "payment", None)
+        if payment and payment.status == "rejected":
+            return payment.qr_reject_reason or ""
+        return ""
 
     def get_items(self, obj):
         # Only the first 3 items are needed for the My Orders preview.
@@ -540,6 +573,7 @@ class OrderDetailSerializer(serializers.ModelSerializer):
             "city",
             "postal_code",
             "contact_phone",
+            "alternative_phone",
             "tracking_number",
             "notes",
             "cancellation_reason",
@@ -684,6 +718,17 @@ class CheckoutSerializer(serializers.Serializer):
         max_length=20,
     )
 
+    # NEW (Dec 2026 - "new things" #7): optional alternative contact number.
+    # Same Pakistani rule as the main phone (03XXXXXXXXX / +923XXXXXXXXX).
+    # The "must differ from your main number" check is in CheckoutView,
+    # where the final contact number is resolved.
+    alternative_phone = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        allow_null=True,
+        max_length=20,
+    )
+
     notes = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -786,6 +831,14 @@ class CheckoutSerializer(serializers.Serializer):
                 "Postal code should be 4-6 digits (leave blank if unknown)."
             )
         return value
+
+    def validate_alternative_phone(self, value):
+        if value is None or not str(value).strip():
+            return ""  # optional
+        cleaned, error = validate_pk_phone(value)
+        if error:
+            raise serializers.ValidationError(error)
+        return cleaned
 
     # FIX (B15): this is the "number field bug during checkout" — there
     # was no server-side validation at all before, so malformed numbers

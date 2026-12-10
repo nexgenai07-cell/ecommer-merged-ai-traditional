@@ -2,10 +2,12 @@
 
 from decimal import Decimal
 
+from django.db.models import Count, Q
 from rest_framework import permissions
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from core.date_range import filter_by_date_range
 from .models import Customer, Order
 
 
@@ -67,3 +69,41 @@ class MyOrderStatsView(APIView):
                 "total_spent": total_spent,
             }
         )
+
+
+class MyOrderStatusCountsView(APIView):
+    """
+    GET /api/v1/orders/status-counts/?start_date=&end_date=
+
+    NEW (Dec 2026 - "new things" #8): numbers for the My Orders tabs
+    (All / Pending / Confirmed / Shipped / Delivered / Cancelled /
+    Rejected), so the page can show e.g. "Rejected (2)" without fetching
+    every order.
+
+    Uses the SAME rules as GET /orders/?status=...:
+      pending   -> status "pending_payment"
+      rejected  -> payment.status == "rejected" (QR proof rejected; the
+                   order itself may be pending_payment or cancelled)
+      others    -> exact Order.status
+    and the same optional start_date / end_date range, so a tab's count
+    always equals the number of orders that tab then lists.
+
+    Note: a rejected order that can still be re-uploaded is also
+    "pending", so the tab counts do not add up to "all" - that is expected.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        qs = Order.objects.filter(customer__user=request.user)
+        qs = filter_by_date_range(qs, request.query_params)
+
+        counts = qs.aggregate(
+            all=Count("id"),
+            pending=Count("id", filter=Q(status="pending_payment")),
+            confirmed=Count("id", filter=Q(status="confirmed")),
+            shipped=Count("id", filter=Q(status="shipped")),
+            delivered=Count("id", filter=Q(status="delivered")),
+            cancelled=Count("id", filter=Q(status="cancelled")),
+            rejected=Count("id", filter=Q(payment__status="rejected")),
+        )
+        return Response(counts)
