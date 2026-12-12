@@ -14,6 +14,8 @@ from rest_framework import permissions, serializers, status
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework_simplejwt.authentication import JWTAuthentication
+from apps.orders.guest_access import OrderLinkAuthentication, OrderLinkScope
 
 from apps.notifications.live_events import PUBLIC_GROUP, push
 from apps.stores.models import Store
@@ -112,7 +114,12 @@ class StorePaymentQRView(APIView):
     GET /api/v1/payments/qr/image/
     Customer side: returns the QR image the customer should scan.
     """
-    permission_classes = [permissions.IsAuthenticated]
+    # NEW (Dec 2026 - guest checkout): a guest can also reach this with the
+    # secure order link (X-Order-Token) - for THIS order only.
+    authentication_classes = [JWTAuthentication, OrderLinkAuthentication]
+    permission_classes = [permissions.IsAuthenticated, OrderLinkScope]
+    order_link_allowed = True
+    order_link_public = True
 
     def get(self, request):
         store = _get_store()

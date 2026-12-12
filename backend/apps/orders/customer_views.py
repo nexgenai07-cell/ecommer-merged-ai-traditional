@@ -89,7 +89,7 @@ class AdminCustomerListView(generics.ListAPIView):
         # return is approved, so that must also be excluded here for the
         # sort annotation to agree with what the serializer displays.
         REVENUE_Q = Q(orders__status__in=Order.REVENUE_STATUSES) & ~Q(
-            orders__payment__status="refunded"
+            orders__payment__status__in=["refund_pending", "refunded"]
         )
 
         qs = qs.annotate(

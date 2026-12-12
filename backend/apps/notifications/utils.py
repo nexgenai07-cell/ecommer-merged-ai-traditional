@@ -135,13 +135,27 @@ def send_refund_confirmation_email(order):
         return False
 
     subject = f"Refund Processed — Order #{order.order_number}"
-    message = (
-        f"Hi {customer.name},\n\n"
-        f"Your order #{order.order_number} was cancelled and your payment of "
-        f"Rs. {order.total_amount} has been refunded.\n\n"
-        "If you paid by card, please allow a few business days for the refund "
-        "to reflect in your account."
-    )
+    payment = getattr(order, "payment", None)
+    reference = getattr(payment, "refund_transaction_reference", None)
+    is_qr = getattr(payment, "payment_method", "") == "qr"
+    if is_qr:
+        # UPDATED (Dec 2026 - refund flow): QR refunds are sent by hand to
+        # the same Easypaisa/JazzCash account, and carry a Transaction ID.
+        message = (
+            f"Hi {customer.name},\n\n"
+            f"Your refund of Rs. {order.total_amount} for order #{order.order_number} "
+            "has been sent to the same Easypaisa/JazzCash account you paid from.\n"
+            + (f"Transaction ID: {reference}\n" if reference else "")
+            + "\nIt can take 3 to 5 working days to show in your account."
+        )
+    else:
+        message = (
+            f"Hi {customer.name},\n\n"
+            f"Your order #{order.order_number} was cancelled and your payment of "
+            f"Rs. {order.total_amount} has been refunded.\n\n"
+            "If you paid by card, please allow a few business days for the refund "
+            "to reflect in your account."
+        )
     html_message = refund_html(order, customer, message)
 
     try:

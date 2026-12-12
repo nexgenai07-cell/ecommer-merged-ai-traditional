@@ -390,6 +390,11 @@ class PasswordResetConfirmView(APIView):
             )
 
         user.set_password(new_password)
+        # NEW (Dec 2026 - guest checkout): a reset link only reaches the
+        # owner of the inbox, so using it also proves the email - this lets
+        # a guest who clicks "Forgot password" instead of "Set password"
+        # end up with a verified account too.
+        user.email_verified = True
         user.save()
 
         return Response(

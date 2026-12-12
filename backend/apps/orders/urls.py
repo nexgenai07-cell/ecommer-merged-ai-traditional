@@ -15,8 +15,22 @@ from .views import (
     AdminOrderStatusUpdateView,
     AdminOrderFilterView,
 )
-from .customer_stats_views import MyOrderStatsView, MyOrderStatusCountsView
+from .customer_stats_views import (
+    MyDashboardSummaryView,
+    MyOrderStatsView,
+    MyOrderStatusCountsView,
+)
 from .otp_views import SendCheckoutOTPView, VerifyCheckoutOTPView
+# NEW (Dec 2026 - refund flow + guest admin tools)
+from .refund_views import AdminCompleteRefundView, AdminPendingRefundsView
+from .admin_guest_views import AdminFixGuestEmailView, AdminResendGuestLinkView
+# NEW (Dec 2026 - guest checkout)
+from .guest_checkout import (
+    GuestCheckoutView,
+    GuestOrderAccessView,
+    GuestOrderLinkRequestView,
+    GuestResendSetPasswordView,
+)
 from .return_views import (
     CreateReturnView,
     ReturnListView,
@@ -42,6 +56,20 @@ from .bulk_views import (
 # Mount at /api/v1/orders/
 urlpatterns = [
     path("checkout/", CheckoutView.as_view(), name="checkout"),
+    # NEW (Dec 2026 - guest checkout). Kept above the "<str:order_number>/"
+    # patterns below on purpose.
+    path("guest/checkout/", GuestCheckoutView.as_view(), name="guest-checkout"),
+    path(
+        "guest/resend-set-password/",
+        GuestResendSetPasswordView.as_view(),
+        name="guest-resend-set-password",
+    ),
+    path(
+        "guest/order-link/",
+        GuestOrderLinkRequestView.as_view(),
+        name="guest-order-link",
+    ),
+    path("guest/access/", GuestOrderAccessView.as_view(), name="guest-order-access"),
     path(
         "checkout/prefill/",
         CheckoutPrefillView.as_view(),
@@ -68,6 +96,13 @@ urlpatterns = [
     # that pattern matches any string, "stats/" would otherwise be
     # swallowed by it and never reach MyOrderStatsView.
     path("stats/", MyOrderStatsView.as_view(), name="order-stats"),
+    # NEW (Dec 2026): full dashboard insights (orders, payments, returns,
+    # complaints) - also must stay ABOVE "<str:order_number>/".
+    path(
+        "dashboard-summary/",
+        MyDashboardSummaryView.as_view(),
+        name="order-dashboard-summary",
+    ),
     # NEW (Dec 2026): My Orders tab counts - must also stay ABOVE
     # "<str:order_number>/" for the same reason as "stats/" above.
     path(
@@ -114,6 +149,28 @@ admin_order_urlpatterns = [
         "filter/",
         AdminOrderFilterView.as_view(),
         name="admin-order-filter",
+    ),
+    # NEW (Dec 2026 - refund flow): above "<str:order_number>/" on purpose.
+    path(
+        "refunds/pending/",
+        AdminPendingRefundsView.as_view(),
+        name="admin-refunds-pending",
+    ),
+    path(
+        "<str:order_number>/refund/",
+        AdminCompleteRefundView.as_view(),
+        name="admin-order-refund",
+    ),
+    # NEW (Dec 2026 - guest checkout admin tools)
+    path(
+        "<str:order_number>/resend-link/",
+        AdminResendGuestLinkView.as_view(),
+        name="admin-order-resend-link",
+    ),
+    path(
+        "<str:order_number>/guest-email/",
+        AdminFixGuestEmailView.as_view(),
+        name="admin-order-guest-email",
     ),
     path(
         "<str:order_number>/",

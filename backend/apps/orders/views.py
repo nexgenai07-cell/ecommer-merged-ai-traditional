@@ -36,6 +36,7 @@ from apps.notifications.utils import (
 )
 
 from .status_email import send_order_status_email
+from .refunds import complete_refund, notify_refund_started, start_refund
 from .models import Address, CheckoutOTP, Customer, Order, OrderItem, OrderStatusHistory, Payment
 from .serializers import (
     OrderListSerializer,
@@ -59,6 +60,8 @@ from apps.products.services import (
 )
 from apps.stores.models import Store
 from apps.users.permissions import IsAdmin, IsCustomer
+from rest_framework_simplejwt.authentication import JWTAuthentication
+from .guest_access import OrderLinkAuthentication, OrderLinkScope
 from apps.users.phone_validation import same_phone
 
 # FIX (Sep 2026 — Dashboard revenue not updating after status change):
@@ -948,79 +951,13 @@ class CheckoutView(APIView):
             store_id=checkout_store_id,
         )
 
-        # NEW (Bug fix, Sep 2026 — one unpaid order at a time): a customer
-        # could place order after order while an earlier one was still
-        # unpaid — QR "order_placed" (10-minute window, +5 if extended —
-        # see ExtendQRUploadTimeView), QR "pending_payment" with a proof
-        # awaiting admin review or a rejected proof awaiting re-upload
-        # (1-hour window), or Stripe "pending_payment" (30-minute
-        # window) — each one reserving stock of its own. Now the
-        # customer must finish (pay/get reviewed) or let auto-cancel
-        # clear out any such order before checkout accepts a new one.
-        # "unpaid/pending" is exactly Order.status in
-        # ("order_placed", "pending_payment") — every one of the cases
-        # above, regardless of payment method or which stage of its own
-        # timeout it's currently in.
-        # UPDATED (Oct 2026 - proof uploaded = free to order again): an
-        # order whose QR payment proof is ALREADY UPLOADED (payment status
-        # "under_review", waiting for the admin) no longer blocks the next
-        # checkout - the customer has done their part, so they must not be
-        # stuck until the admin approves. Only orders where the customer
-        # still owes something block: QR "order_placed" (no proof uploaded
-        # yet), a QR proof that was rejected and needs re-uploading, and an
-        # unpaid Stripe "pending_payment". If that earlier order's proof
-        # is later rejected, it blocks again until re-uploaded.
-        blocking_order = (
-            Order.objects.filter(
-                customer=customer,
-                status__in=["order_placed", "pending_payment"],
-            )
-            .exclude(payment__status="under_review")
-            .order_by("-created_at")
-            .first()
-        )
-
-        if blocking_order:
-            # UPDATED (Dec 2026 - friendlier message): short, specific
-            # message telling the customer exactly what to do next, plus
-            # structured fields so the frontend can show a card with
-            # "Pay now" / "View order" buttons instead of a long toast.
-            # The "error" key is unchanged, so existing frontend code that
-            # reads response.data.error keeps working.
-            blocking_payment = getattr(blocking_order, "payment", None)
-            blocking_method = getattr(blocking_payment, "payment_method", "")
-            blocking_pay_status = getattr(blocking_payment, "status", "")
-            order_no = blocking_order.order_number
-
-            if blocking_method == "qr" and blocking_pay_status == "rejected":
-                error_code = "unpaid_order_proof_rejected"
-                message = (
-                    f"Your payment proof for order {order_no} was "
-                    "rejected. Please re-upload it to place a new order."
-                )
-            elif blocking_method == "qr":
-                error_code = "unpaid_order_proof_needed"
-                message = (
-                    f"Order {order_no} is waiting for your payment proof. "
-                    "Upload it to place a new order."
-                )
-            else:
-                error_code = "unpaid_order_payment_needed"
-                message = (
-                    f"Order {order_no} is waiting for payment. "
-                    "Complete it to place a new order."
-                )
-
-            return Response(
-                {
-                    "error": message,
-                    "code": error_code,
-                    "order_id": blocking_order.id,
-                    "order_number": order_no,
-                    "payment_method": blocking_method,
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        # UPDATED (Dec 2026 - no order restrictions): the old "one unpaid
+        # order at a time" check was removed on purpose. A customer can now
+        # place a new order even if an earlier one is still waiting for a
+        # QR proof (10-minute window) or its proof was rejected and needs
+        # re-upload. Each order keeps its own timer, and the
+        # cancel_stale_payments command still auto-cancels expired ones and
+        # releases their stock, so nothing is left reserved forever.
 
         # ============================================================
         # ADDRESS RESOLUTION
@@ -1128,50 +1065,12 @@ class CheckoutView(APIView):
         # legitimately belong to someone else (e.g. a different recipient)
         # and was never meant to match the account's own verified number.
         # ============================================================
-        if selected_address is None:
-            typed_phone = (data.get("phone") or "").strip()
-            if typed_phone:
-                typed_digits = re.sub(r'\D', '', typed_phone)
-                account_digits = re.sub(r'\D', '', request.user.phone or '')
-                if typed_digits != account_digits:
-                    return Response(
-                        {
-                            "error": (
-                                "This phone number is different from your "
-                                "verified number. Please verify it before "
-                                "placing the order."
-                            ),
-                            "phone_verification_required": True,
-                            "phone": typed_phone,
-                        },
-                        status=status.HTTP_400_BAD_REQUEST,
-                    )
+        # REMOVED (Dec 2026 - no OTP at checkout): the "phone differs from
+        # your verified number" gate and the email OTP gate used to sit here.
+        # A phone number is only format-checked (see CheckoutSerializer);
+        # nobody is asked for a code to place an order, guest or logged in.
+        # Suspicious orders are confirmed by a phone call from the admin.
 
-        # ============================================================
-        # NEW (Sep 2026 — Checkout OTP verification): block order
-        # creation until the customer has requested AND verified the
-        # code emailed to their account address (see otp_views.py).
-        #
-        # FIX (Bug report, Sep 2026): verification is now permanent
-        # (see CheckoutOTP.is_verification_usable()) — a customer only
-        # has to do this once for their account. This check still runs
-        # on every order, but it will simply keep passing for a
-        # customer who already verified previously, with no new email
-        # sent and no re-verification prompt.
-        # ============================================================
-        checkout_otp = CheckoutOTP.objects.filter(user=request.user).first()
-
-        if not checkout_otp or not checkout_otp.is_verification_usable():
-            return Response(
-                {
-                    "error": (
-                        "Please verify the code sent to your email before "
-                        "placing the order."
-                    ),
-                    "otp_required": True,
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
 
         with transaction.atomic():
 
@@ -1642,11 +1541,15 @@ class CheckoutView(APIView):
         # internal error handling still applies, this just takes it off
         # the response's critical path entirely.
 
-        threading.Thread(
-            target=send_order_confirmation_email,
-            args=(order,),
-            daemon=True,
-        ).start()
+        # NEW (Dec 2026 - guest checkout): a guest gets ONE email instead -
+        # GuestCheckoutView sends order details + secure link + Set
+        # Password link together, so this plain confirmation is skipped.
+        if not getattr(request, "_guest_checkout", False):
+            threading.Thread(
+                target=send_order_confirmation_email,
+                args=(order,),
+                daemon=True,
+            ).start()
 
         # ================================================================
         # RESPONSE
@@ -1677,6 +1580,23 @@ class CheckoutView(APIView):
                 if payment.qr_upload_deadline
                 else None
             )
+            # NEW (Dec 2026): the store's Easypaisa / JazzCash / Bank accounts
+            # (QR + holder name + number) so the payment page can show them
+            # straight from the checkout response. Never allowed to break
+            # checkout - on any problem the list is just empty and the
+            # frontend falls back to GET /payments/accounts/.
+            try:
+                from apps.payments.payment_accounts import active_accounts_payload
+
+                response_data["payment_accounts"] = active_accounts_payload(
+                    request, order.store
+                )
+            except Exception:
+                logger.exception(
+                    "CheckoutView: payment_accounts failed for order %s",
+                    order.order_number,
+                )
+                response_data["payment_accounts"] = []
 
         return Response(
             response_data,
@@ -1824,7 +1744,11 @@ class OrderListView(generics.ListAPIView):
 # Returns complete details of a single order.
 class OrderDetailView(generics.RetrieveAPIView):
     serializer_class = OrderDetailSerializer
-    permission_classes = [permissions.IsAuthenticated]
+    # NEW (Dec 2026 - guest checkout): a guest can also reach this with the
+    # secure order link (X-Order-Token) - for THIS order only.
+    authentication_classes = [JWTAuthentication, OrderLinkAuthentication]
+    permission_classes = [permissions.IsAuthenticated, OrderLinkScope]
+    order_link_allowed = True
     lookup_field = "order_number"
 
 # Restricts customers to their own orders while allowing admins to view all.
@@ -1846,7 +1770,11 @@ class OrderDetailView(generics.RetrieveAPIView):
 # Allows a customer to cancel an order.
 class OrderCancelView(APIView):
     """PUT /api/v1/orders/{order_number}/cancel/"""
-    permission_classes = [permissions.IsAuthenticated]
+    # NEW (Dec 2026 - guest checkout): a guest can also reach this with the
+    # secure order link (X-Order-Token) - for THIS order only.
+    authentication_classes = [JWTAuthentication, OrderLinkAuthentication]
+    permission_classes = [permissions.IsAuthenticated, OrderLinkScope]
+    order_link_allowed = True
 
 # Cancels order, restores stock (if any was deducted) and updates payment.
     def put(self, request, order_number):
@@ -1900,29 +1828,13 @@ class OrderCancelView(APIView):
             # NEW (Sep 2026 — order status history)
             OrderStatusHistory.record(order, "cancelled", note="Cancelled by customer")
 
-            # FIX (B29): refunded_at timestamp gives a real, checkable
-            # confirmation that the refund was processed, instead of just
-            # a silent status flip.
+            # UPDATED (Dec 2026 - refund flow): only a PAID order gets a
+            # refund record, and it starts as "refund_pending" - the admin
+            # marks it "refunded" later by entering the Transaction ID
+            # (see apps/orders/refunds.py).
             was_paid = False
             if hasattr(order, "payment"):
-                was_paid = order.payment.status == "paid"
-                order.payment.status = "refunded"
-                order.payment.refunded_at = timezone.now()
-                order.payment.save()
-
-                # NEW (Sep 2026 — refund step missing from Order Timeline):
-                # payment.status flips to "refunded" and a "Refund
-                # processed" notification already goes out below, but
-                # nothing was pushing a matching entry into
-                # status_history — so the Order Timeline only ever showed
-                # CONFIRMED and CANCELLED, never the refund itself, even
-                # though it happened. Recorded here, right next to the
-                # payment update, so the timeline reflects it too.
-                OrderStatusHistory.record(
-                    order,
-                    "refunded",
-                    note=f"Rs. {order.payment.amount} refunded",
-                )
+                was_paid = start_refund(order, "order cancelled by customer")
 
         # FIX (B28): customer-initiated cancellation previously created no
         # notification at all, unlike the admin-initiated path — so the
@@ -1969,33 +1881,18 @@ class OrderCancelView(APIView):
         )
 
         if was_paid:
-            # NEW (Sep 2026 — refund notification): the "Order cancelled"
-            # notification above never mentions the refund at all, even
-            # though total_refunded / payment.amount /refunded_at were
-            # already fully exposed on the dashboard and order detail
-            # page — there was just no notification telling the customer
-            # a refund happened or how much. Adds a dedicated one here,
-            # in addition to the existing cancellation notification.
-            create_notification(
-                user=request.user,
-                store=order.store,
-                title="Refund processed",
-                message=(
-                    f"Rs. {order.payment.amount} has been refunded for "
-                    f"your cancelled order {order.order_number}."
-                ),
-                notification_type="order",
-                reference_type="order",
-                reference_id=order.order_number,
-            )
-            send_refund_confirmation_email(order)
+            notify_refund_started(order, request.user, "your cancelled order")
 
         return Response(OrderDetailSerializer(order).data)
 
 # Returns tracking information for an order.
 class OrderTrackView(APIView):
     """GET /api/v1/orders/{order_number}/track/"""
-    permission_classes = [permissions.IsAuthenticated]
+    # NEW (Dec 2026 - guest checkout): a guest can also reach this with the
+    # secure order link (X-Order-Token) - for THIS order only.
+    authentication_classes = [JWTAuthentication, OrderLinkAuthentication]
+    permission_classes = [permissions.IsAuthenticated, OrderLinkScope]
+    order_link_allowed = True
 
 # Fetches current order status and tracking number.
     def get(self, request, order_number):
@@ -2302,10 +2199,11 @@ class AdminOrderStatusUpdateView(APIView):
                 release_reserved_stock_for_order(order)
 
                 if hasattr(order, "payment"):
-                    was_paid_before_cancel = order.payment.status == "paid"
-                    order.payment.status = "refunded"
-                    order.payment.refunded_at = timezone.now()
-                    order.payment.save()
+                    # UPDATED (Dec 2026 - refund flow): "refund_pending"
+                    # until the admin enters the Transaction ID.
+                    was_paid_before_cancel = start_refund(
+                        order, "order cancelled by admin"
+                    )
 
         order.status = new_status
 
@@ -2395,36 +2293,19 @@ class AdminOrderStatusUpdateView(APIView):
         ).start()
 
         if new_status == "cancelled" and was_paid_before_cancel:
-            # NEW (Sep 2026 — refund step missing from Order Timeline):
-            # same gap as the customer-initiated cancel path — payment
-            # was already flipped to "refunded" above and the "Refund
-            # processed" notification below already existed, but no
-            # status_history entry was ever pushed for the refund itself,
-            # so the admin-cancelled path's Order Timeline was missing it
-            # too. Recorded here, alongside the refund notification.
-            OrderStatusHistory.record(
-                order,
-                "refunded",
-                note=f"Rs. {order.payment.amount} refunded",
-            )
+            notify_refund_started(order, order.customer.user, "your cancelled order")
 
-            # NEW (Sep 2026 — refund notification): same fix as the
-            # customer-initiated cancel path — a dedicated notification
-            # naming the refunded amount, in addition to the existing
-            # "Order cancelled" one above which never mentioned it.
-            create_notification(
-                user=order.customer.user,
-                store=order.store,
-                title="Refund processed",
-                message=(
-                    f"Rs. {order.payment.amount} has been refunded for "
-                    f"your cancelled order {order.order_number}."
-                ),
-                notification_type="order",
-                reference_type="order",
-                reference_id=order.order_number,
-            )
-            send_refund_confirmation_email(order)
+            # The admin may already have sent the money and typed the
+            # Transaction ID in this same request - then it is done at once.
+            transaction_id = (
+                serializer.validated_data.get("refund_transaction_reference") or ""
+            ).strip()
+            if transaction_id:
+                complete_refund(
+                    order,
+                    transaction_id,
+                    serializer.validated_data.get("refund_method") or "manual",
+                )
 
         # FIX (Frontend Bug Report — Audit Logs, Sep 2026): no admin write
         # endpoint besides Adjust Stock was writing to the shared AuditLog

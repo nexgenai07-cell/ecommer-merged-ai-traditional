@@ -17,6 +17,7 @@ from apps.returns.serializers import (
 )
 from apps.notifications.utils import create_notification, notify_store_admins
 from apps.ai.audit import log_manual_admin_action as log_admin_action
+from .refunds import notify_refund_started, start_refund
 from .models import Order, OrderStatusHistory
 from .views import restock_returned_order
 from apps.users.permissions import IsAdmin
@@ -389,28 +390,11 @@ class AdminReturnStatusUpdateView(APIView):
             # payment__status="refunded", which is what actually removes
             # this order from revenue.
             order = return_request.order
-            if hasattr(order, "payment") and order.payment.status == "paid":
-                order.payment.status = "refunded"
-                order.payment.refunded_at = timezone.now()
-                order.payment.save(update_fields=["status", "refunded_at"])
-
-                OrderStatusHistory.record(
-                    order,
-                    "refunded",
-                    note=f"Rs. {order.payment.amount} refunded (return approved)",
-                )
-
-                create_notification(
-                    user=return_request.customer.user,
-                    store=order.store,
-                    title="Refund processed",
-                    message=(
-                        f"Rs. {order.payment.amount} has been refunded for "
-                        f"your returned order {order.order_number}."
-                    ),
-                    notification_type="order",
-                    reference_type="order",
-                    reference_id=order.order_number,
+            # UPDATED (Dec 2026 - refund flow): "refund_pending" until the
+            # admin enters the Transaction ID of the money sent back.
+            if hasattr(order, "payment") and start_refund(order, "return approved"):
+                notify_refund_started(
+                    order, return_request.customer.user, "your returned order"
                 )
 
         create_notification(

@@ -81,7 +81,7 @@ class CustomerAdminSerializer(serializers.ModelSerializer):
     def get_total_orders(self, obj):
         return (
             obj.orders.filter(status__in=Order.REVENUE_STATUSES)
-            .exclude(payment__status="refunded")
+            .exclude(payment__status__in=["refund_pending", "refunded"])
             .count()
         )
 
@@ -108,7 +108,7 @@ class CustomerAdminSerializer(serializers.ModelSerializer):
             (
                 order.total_amount
                 for order in obj.orders.filter(status__in=Order.REVENUE_STATUSES)
-                .exclude(payment__status="refunded")
+                .exclude(payment__status__in=["refund_pending", "refunded"])
             ),
             Decimal("0.00"),
         )

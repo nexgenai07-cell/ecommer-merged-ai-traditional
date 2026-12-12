@@ -3,6 +3,7 @@
 from django.urls import path
 from rest_framework_simplejwt.views import TokenRefreshView
 from .google_auth_views import GoogleLoginView
+from .guest_account_views import GuestSetPasswordView
 from .views import (
     RegisterView,
     LoginView,
@@ -61,6 +62,9 @@ from .chatbot_views import (
 )
 
 urlpatterns = [
+    # NEW (Dec 2026 - guest checkout): set the password of an account that
+    # was created automatically at a guest checkout (also verifies it).
+    path("guest-set-password/", GuestSetPasswordView.as_view(), name="guest-set-password"),
 
     # ==========================================================
     # Core Authentication

@@ -405,8 +405,17 @@ class Payment(models.Model):
         ("under_review", "Under Review"),      # NEW - QR proof uploaded, waiting admin
         ("paid", "Paid"),
         ("rejected", "Rejected"),              # NEW - QR proof rejected
+        # NEW (Dec 2026 - refund flow): a paid order that is cancelled or
+        # returned first becomes "refund_pending" (money still has to be
+        # sent back); when the admin enters the transfer's Transaction ID it
+        # becomes "refunded" and the customer gets the refund email.
+        ("refund_pending", "Refund pending"),
         ("refunded", "Refunded"),
     ]
+
+    # Both mean "this money is going / has gone back to the customer", so
+    # revenue totals leave the order out in either state.
+    REFUND_STATUSES = ("refund_pending", "refunded")
 
     # NEW: Payment method choices as per PDF Part 3
     METHOD_CHOICES = [
@@ -664,3 +673,30 @@ class CheckoutOTP(models.Model):
         "one order per code" limit.
         """
         return bool(self.is_verified)
+
+
+# NEW (Dec 2026 - guest checkout): the "secure link" a guest gets by email.
+# The link carries a long random token; only its SHA-256 hash is stored
+# here, so a database leak does not leak usable links. A token opens ONE
+# order only (view, upload payment proof, extend time, cancel) - see
+# apps/orders/guest_access.py.
+class OrderAccessToken(models.Model):
+    order = models.ForeignKey(
+        "orders.Order",
+        on_delete=models.CASCADE,
+        related_name="access_tokens",
+    )
+    token_hash = models.CharField(max_length=64, unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    last_used_at = models.DateTimeField(null=True, blank=True)
+    # True once a newer link replaced this one (e.g. the admin corrected a
+    # wrong email address), so a link that went to the wrong inbox dies.
+    revoked = models.BooleanField(default=False)
+
+    class Meta:
+        db_table = "order_access_tokens"
+        indexes = [models.Index(fields=["order", "revoked"])]
+
+    def __str__(self):
+        return f"Access link for {self.order_id} (expires {self.expires_at:%Y-%m-%d})"

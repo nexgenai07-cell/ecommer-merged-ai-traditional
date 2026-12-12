@@ -16,6 +16,8 @@ from django.core.files.storage import default_storage
 
 from rest_framework import status, permissions
 from rest_framework.views import APIView
+from rest_framework_simplejwt.authentication import JWTAuthentication
+from apps.orders.guest_access import OrderLinkAuthentication, OrderLinkScope
 from rest_framework.response import Response
 from rest_framework.decorators import (
     authentication_classes,
@@ -340,7 +342,11 @@ class QRProofUploadView(APIView):
     rejection the order is permanently cancelled and any further upload
     is refused. Any other cancelled order is refused too.
     """
-    permission_classes = [permissions.IsAuthenticated]
+    # NEW (Dec 2026 - guest checkout): a guest can also reach this with the
+    # secure order link (X-Order-Token) - for THIS order only.
+    authentication_classes = [JWTAuthentication, OrderLinkAuthentication]
+    permission_classes = [permissions.IsAuthenticated, OrderLinkScope]
+    order_link_allowed = True
 
     def post(self, request):
         order_number = request.data.get("order_number")
@@ -629,7 +635,11 @@ class ExtendQRUploadTimeView(APIView):
     payment.qr_upload_deadline to 5 minutes from NOW (not from the
     original deadline) and marks the extension as used.
     """
-    permission_classes = [permissions.IsAuthenticated]
+    # NEW (Dec 2026 - guest checkout): a guest can also reach this with the
+    # secure order link (X-Order-Token) - for THIS order only.
+    authentication_classes = [JWTAuthentication, OrderLinkAuthentication]
+    permission_classes = [permissions.IsAuthenticated, OrderLinkScope]
+    order_link_allowed = True
 
     def post(self, request):
         order_number = request.data.get("order_number")

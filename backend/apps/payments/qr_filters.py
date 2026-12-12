@@ -29,6 +29,7 @@ STATUS_ALIASES = {
     "approved": "paid",
     "rejected": "rejected",
     "refunded": "refunded",
+    "refund_pending": "refund_pending",
 }
 
 # ordering param -> real ordering. Fixed whitelist so no arbitrary column

@@ -38,6 +38,7 @@ from apps.whatsapp.models import WhatsAppLog
 from apps.users.permissions import IsAdmin
 from core.pagination import StandardResultsPagination
 from core.date_range import get_date_range
+from .purchase_cost import bucket_start, purchased_stock_cost
 
 def parse_date_range(request):
     """
@@ -114,10 +115,10 @@ def filter_orders_by_status(qs, status_param):
     # stats).
     if status_param == "sold":
         return qs.filter(status__in=Order.REVENUE_STATUSES).exclude(
-            payment__status="refunded"
+            payment__status__in=["refund_pending", "refunded"]
         )
     if status_param == "cancelled":
-        return qs.filter(status="cancelled").exclude(payment__status="refunded")
+        return qs.filter(status="cancelled").exclude(payment__status__in=["refund_pending", "refunded"])
     # UPDATED (Bug fix, Sep 2026): "refunded" used to require
     # status="cancelled" too, which only matched a cancelled order whose
     # payment was refunded — a delivered order that was later RETURNED
@@ -126,7 +127,7 @@ def filter_orders_by_status(qs, status_param):
     # with payment.status="refunded" counts here, whichever way the
     # refund happened.
     if status_param == "refunded":
-        return qs.filter(payment__status="refunded")
+        return qs.filter(payment__status__in=["refund_pending", "refunded"])
     if status_param == "all":
         return qs
 
@@ -135,7 +136,7 @@ def filter_orders_by_status(qs, status_param):
         return qs.filter(status=status_param)
 
     return qs.filter(status__in=Order.REVENUE_STATUSES).exclude(
-        payment__status="refunded"
+        payment__status__in=["refund_pending", "refunded"]
     )
 
 
@@ -305,6 +306,55 @@ def build_concept_metrics(row):
     }
 
 
+def build_purchase_based_metrics(row, purchase_cost, units_purchased):
+    """
+    NEW (Dec 2026): same concepts as build_concept_metrics(), but Total Cost
+    is the cost of the stock BOUGHT (purchase_price x units purchased, see
+    purchase_cost.py) instead of the cost of the units sold.
+
+      Gross Profit = revenue of costed items - Total Cost
+      Markup %     = Gross Profit / Total Cost x 100
+      Margin %     = Gross Profit / revenue of costed items x 100
+      avg cost/unit = Total Cost / units purchased
+
+    The old sold-units cost is still returned as `cogs`, so nothing is lost.
+    """
+    metrics = build_concept_metrics(row)
+    costed_revenue = row.get("costed_revenue") or Decimal("0")
+    costed_units = row.get("costed_units") or 0
+    cost = purchase_cost or Decimal("0")
+
+    gross_profit = costed_revenue - cost
+    markup_percent = round(float(gross_profit / cost * 100), 2) if cost else None
+    margin_percent = (
+        round(float(gross_profit / costed_revenue * 100), 2)
+        if costed_revenue else None
+    )
+    avg_cost = round(cost / units_purchased, 2) if units_purchased else None
+    avg_costed_price = round(costed_revenue / costed_units, 2) if costed_units else None
+
+    metrics.update(
+        {
+            "cogs": metrics["total_cost"],  # cost of units SOLD (old "Total Cost")
+            "units_purchased": units_purchased,
+            "cost_basis": "purchased_stock",
+            "total_cost": cost,
+            "total_markup": gross_profit,
+            "gross_profit": gross_profit,
+            "markup_percent": markup_percent,
+            "profit_percent": markup_percent,
+            "profit_margin_percent": margin_percent,
+            "avg_cost_per_unit": avg_cost,
+            "markup_per_unit": (
+                round(avg_costed_price - avg_cost, 2)
+                if avg_cost is not None and avg_costed_price is not None
+                else None
+            ),
+        }
+    )
+    return metrics
+
+
 def annotate_order_concepts(qs):
     """Per-ORDER version of the same sums (scalar subqueries, so there's
     no join fan-out) — used by the Sales/Revenue CSV exports, which are
@@ -368,7 +418,7 @@ class DashboardView(APIView):
         # for why payment__status="refunded" must also be excluded here.
         delivered_orders = Order.objects.filter(
             status__in=Order.REVENUE_STATUSES
-        ).exclude(payment__status="refunded")
+        ).exclude(payment__status__in=["refund_pending", "refunded"])
 
 
         # UPDATED (Sep 2026 — profit/markup/margin concepts): revenue is
@@ -627,6 +677,11 @@ class ProfitReportView(APIView):
     """
     GET /api/v1/analytics/profit/?start_date=&end_date=&period=daily|weekly|monthly|yearly&status=
 
+    UPDATED (Dec 2026): total_cost is now the cost of the stock BOUGHT
+    (purchase_price x units purchased - see purchase_cost.py), so it does not
+    drop when stock is sold. The old cost of units sold is returned as
+    `cogs`. gross_profit = revenue - total_cost.
+
     Full profit report — every concept in the profit table, for the
     whole date range (`summary`) and per period (`data`):
       units_sold, avg_selling_price_per_unit, avg_cost_per_unit,
@@ -659,6 +714,9 @@ class ProfitReportView(APIView):
         items_qs = OrderItem.objects.filter(order__in=orders_qs)
 
         totals = items_qs.aggregate(**concept_aggregates(include_orders=True))
+        # NEW (Dec 2026): Total Cost = cost of the stock BOUGHT in this date
+        # range (purchase_price x units purchased), not of the units sold.
+        purchases = purchased_stock_cost(start_date, end_date, period)
         order_money = orders_qs.aggregate(
             discounts_given=Coalesce(
                 Sum("discount_amount"), Value(0), output_field=MONEY_FIELD
@@ -685,7 +743,9 @@ class ProfitReportView(APIView):
 
         summary = {
             "total_orders": totals["total_orders"],
-            **build_concept_metrics(totals),
+            **build_purchase_based_metrics(
+                totals, purchases["total_cost"], purchases["units"]
+            ),
             **order_money,
             **sale_money,
         }
@@ -699,9 +759,18 @@ class ProfitReportView(APIView):
             .order_by("bucket")
         )
 
-        data = []
+        # Sales rows by bucket date, then add the periods that only had
+        # purchases (stock bought but nothing sold yet) so the chart shows
+        # the cost in the period it was spent.
+        sales_by_bucket = {}
         for row in rows:
             bucket = row["bucket"]
+            sales_by_bucket[bucket.date() if hasattr(bucket, "date") else bucket] = row
+
+        data = []
+        for bucket in sorted(set(sales_by_bucket) | set(purchases["by_bucket"])):
+            row = sales_by_bucket.get(bucket, {})
+            bought = purchases["by_bucket"].get(bucket, {"cost": Decimal("0.00"), "units": 0})
 
             # Same bucket-label format as SalesReportView.
             if period == "yearly":
@@ -711,10 +780,10 @@ class ProfitReportView(APIView):
             else:
                 bucket_label = bucket.strftime("%Y-%m-%d")
 
-            metrics = build_concept_metrics(row)
+            metrics = build_purchase_based_metrics(row, bought["cost"], bought["units"])
             data.append({
                 "date": bucket_label,
-                "total_orders": row["total_orders"],
+                "total_orders": row.get("total_orders", 0),
                 # legacy key names kept from the first version of this endpoint
                 "revenue": metrics["total_revenue"],
                 "cost": metrics["total_cost"],
@@ -815,7 +884,7 @@ class BestSellersView(generics.GenericAPIView):
         # orders — see filter_orders_by_status() above.
         qs = OrderItem.objects.filter(
             order__status__in=Order.REVENUE_STATUSES
-        ).exclude(order__payment__status="refunded")
+        ).exclude(order__payment__status__in=["refund_pending", "refunded"])
 
 
         if start_date:
@@ -892,7 +961,7 @@ class LowPerformingProductsView(generics.GenericAPIView):
         # orders — see filter_orders_by_status() above.
         sold_product_ids = (
             OrderItem.objects.filter(order__status__in=Order.REVENUE_STATUSES)
-            .exclude(order__payment__status="refunded")
+            .exclude(order__payment__status__in=["refund_pending", "refunded"])
             .values('product_id')
             .annotate(total_sold=Sum('quantity'))
         )
@@ -2037,7 +2106,7 @@ class AnalyticsExportView(APIView):
         # UPDATED (Bug fix, Sep 2026): also excludes returned/refunded
         # orders — see filter_orders_by_status() above.
         REVENUE_Q = Q(orders__status__in=Order.REVENUE_STATUSES) & ~Q(
-            orders__payment__status="refunded"
+            orders__payment__status__in=["refund_pending", "refunded"]
         )
         qs = qs.annotate(
             _total_orders=Count(

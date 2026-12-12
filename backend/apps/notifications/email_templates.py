@@ -400,9 +400,14 @@ def refund_html(order, customer, plain_text=""):
             + kv_table([
                 ("Order number", f"<strong>#{esc(order.order_number)}</strong>"),
                 ("Refunded amount", f"<strong>{money(order.total_amount)}</strong>"),
+                # NEW (Dec 2026 - refund flow): shown for manual QR refunds
+                ("Transaction ID", esc(getattr(getattr(order, "payment", None), "refund_transaction_reference", None) or "")),
             ])
             + callout(
-                "If you paid by card, please allow a few business days for the "
+                "The refund was sent to the same Easypaisa/JazzCash account you paid from. "
+                "It can take 3 to 5 working days to show up."
+                if getattr(getattr(order, "payment", None), "payment_method", "") == "qr"
+                else "If you paid by card, please allow a few business days for the "
                 "refund to show up in your account."
             )
             + button("Continue Shopping", store_url())

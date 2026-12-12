@@ -22,6 +22,12 @@ from .qr_image_views import (
     StorePaymentQRView,
     AdminStorePaymentQRView,
 )
+# NEW (Dec 2026): multiple QR payment accounts (Easypaisa / JazzCash / Bank)
+from .payment_accounts import (
+    StorePaymentAccountsView,
+    AdminPaymentAccountListCreateView,
+    AdminPaymentAccountDetailView,
+)
 # NEW (Sep 2026 — Bulk Actions)
 from .bulk_views import (
     AdminQRPaymentBulkApproveView,
@@ -67,11 +73,28 @@ urlpatterns = [
         StorePaymentQRView.as_view(),
         name="store-payment-qr-image",
     ),
+    # NEW (Dec 2026): all active payment accounts (QR + name + number)
+    path(
+        "accounts/",
+        StorePaymentAccountsView.as_view(),
+        name="store-payment-accounts",
+    ),
 ]
 
 
 # Mount these at /api/v1/admin/payments/
 admin_payment_urlpatterns = [
+    # NEW (Dec 2026): manage the store's QR payment accounts.
+    path(
+        "accounts/",
+        AdminPaymentAccountListCreateView.as_view(),
+        name="admin-payment-accounts",
+    ),
+    path(
+        "accounts/<int:pk>/",
+        AdminPaymentAccountDetailView.as_view(),
+        name="admin-payment-account-detail",
+    ),
     # FIX (Cross-check, Sep 2026 — 404 on GET /api/v1/admin/payments/qr/pending/):
     # same root cause as the qr/proof/ 404 above — AdminQRPaymentPendingView
     # is already fully implemented in views.py (paginated queue of

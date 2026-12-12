@@ -126,6 +126,7 @@ class AdminQRPaymentStatsView(APIView):
             approved=Count("id", filter=Q(status="paid")),
             rejected=Count("id", filter=Q(status="rejected")),
             refunded=Count("id", filter=Q(status="refunded")),
+            refund_pending=Count("id", filter=Q(status="refund_pending")),
             duplicate_warnings=Count("id", filter=Q(qr_duplicate_warning=True)),
             submitted_today=Count("id", filter=Q(qr_submitted_at__date=today)),
             approved_amount=Coalesce(
