@@ -272,6 +272,7 @@ CORS_ALLOW_HEADERS = list(default_headers) + [
     # NEW (Dec 2026 - multi-country time): the frontend sends the user's
     # time zone name (e.g. "Asia/Karachi") in this header on every call.
     "x-timezone",
+    "x-order-token",
 ]
 
 CORS_ALLOWED_ORIGINS = [
