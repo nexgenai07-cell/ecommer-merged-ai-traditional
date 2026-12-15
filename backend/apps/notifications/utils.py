@@ -19,7 +19,11 @@ def create_notification(
     sent_via="in_app",
     reference_type=None,
     reference_id=None,
+    section=None,
 ):
+    # NEW (Dec 2026): `section` is optional. Leave it out and the model
+    # works it out from reference_type. Only pass section="qr_payments"
+    # for the admin-facing QR payment proof notification.
     if store is None:
         store = Store.objects.first()
 
@@ -41,6 +45,7 @@ def create_notification(
             sent_via=sent_via,
             reference_type=reference_type,
             reference_id=str(reference_id) if reference_id is not None else None,
+            section=section or "",
         )
     except Exception:
         logger.exception(

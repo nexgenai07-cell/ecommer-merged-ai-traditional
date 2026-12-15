@@ -44,6 +44,9 @@ def notification_created(sender, instance, created, raw=False, **kwargs):
             "type": instance.type,
             "reference_type": instance.reference_type,
             "reference_id": instance.reference_id,
+            # NEW (Dec 2026): lets the frontend raise the right sidebar badge
+            # immediately, without refetching the list.
+            "section": instance.section,
             "is_read": instance.is_read,
             "created_at": instance.created_at.isoformat(),
             "customer_name": customer_name,

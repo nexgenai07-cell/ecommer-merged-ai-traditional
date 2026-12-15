@@ -25,11 +25,11 @@
 
 import logging
 
-from django.db.models.signals import post_save, pre_save
+from django.db.models.signals import post_delete, post_save, pre_save
 from django.dispatch import receiver
 
 from apps.notifications.live_events import push, PUBLIC_GROUP
-from .models import Discount, Product
+from .models import Discount, Product, ProductImage, ProductVariant
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +61,37 @@ def broadcast_product(product, created=False):
         logger.exception("broadcast_product failed for product %s", getattr(product, "id", None))
 
 
+# ------------------------------------------------------------------
+# NEW (Dec 2026 - product detail page live refresh)
+#
+# Admin ne variant / specification / features / description / images /
+# name edit kiya -> customer ka product detail page bina refresh ke update
+# hona chahiye. "product_update" event sirf price/stock leke jata hai, isliye
+# ye naya event hai: "product_detail_update" {product_id, store_id}.
+# Payload mein koi data nahi - frontend sirf GET /products/<id>/ dobara
+# fetch karta hai (isi tarah purchase_price jaisa private field kabhi leak
+# nahi hota, kyunke data wohi public serializer se aata hai).
+#
+# push() event DB commit ke baad bhejta hai, isliye refetch par naya data milta hai.
+# ------------------------------------------------------------------
+# Sirf stock wale saves (checkout / cancel / adjust) detail refetch nahi
+# karwate - unke liye "product_update" kaafi hai.
+STOCK_ONLY_FIELDS = {"total_stock", "reserved_stock", "stock", "updated_at"}
+
+
+def broadcast_product_detail(product_id, store_id=None):
+    # push() khud transaction.on_commit use karta hai, isliye alag se
+    # on_commit lagane ki zaroorat nahi.
+    try:
+        push(
+            PUBLIC_GROUP,
+            "product_detail_update",
+            {"product_id": product_id, "store_id": store_id},
+        )
+    except Exception:
+        logger.exception("broadcast_product_detail failed for product %s", product_id)
+
+
 # Remembers the category the product had BEFORE this save, so a category
 # change can be told to customers who are looking at the old category.
 # The extra query only runs when the category could actually change
@@ -86,10 +117,24 @@ def product_category_before_save(sender, instance, raw=False, update_fields=None
 
 
 @receiver(post_save, sender=Product)
-def product_saved(sender, instance, created, raw=False, **kwargs):
+def product_saved(sender, instance, created, raw=False, update_fields=None, **kwargs):
     if raw:  # loaddata/fixtures
         return
     broadcast_product(instance, created=created)
+    if update_fields is None or not set(update_fields) <= STOCK_ONLY_FIELDS:
+        broadcast_product_detail(instance.id, instance.store_id)
+
+
+# Variant (color / size / price / is_active / is_delete) ya image
+# (add / delete / primary / color change) badle -> detail page refresh.
+@receiver(post_save, sender=ProductVariant)
+@receiver(post_delete, sender=ProductVariant)
+@receiver(post_save, sender=ProductImage)
+@receiver(post_delete, sender=ProductImage)
+def product_child_changed(sender, instance, raw=False, **kwargs):
+    if raw:
+        return
+    broadcast_product_detail(instance.product_id)
 
 
 # ------------------------------------------------------------------

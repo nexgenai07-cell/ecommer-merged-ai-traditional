@@ -34,11 +34,12 @@ class NotificationSerializer(serializers.ModelSerializer):
             "type",
             "reference_type",
             "reference_id",
+            "section",
             "is_read",
             "created_at",
             "customer_name",
         ]
-        read_only_fields = ["id", "created_at"]
+        read_only_fields = ["id", "created_at", "section"]
 
     def get_customer_name(self, obj):
         request = self.context.get("request")

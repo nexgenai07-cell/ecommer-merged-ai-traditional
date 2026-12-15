@@ -28,6 +28,25 @@ class Notification(models.Model):
         ("in_app", "In-App"),
     ]
 
+    # NEW (Dec 2026): sections shown in the frontend sidebar.
+    # Customers only ever get orders/returns/complaints/other.
+    SECTION_CHOICES = [
+        ("orders", "Orders"),
+        ("returns", "Returns"),
+        ("complaints", "Complaints"),
+        ("qr_payments", "QR Payments"),
+        ("other", "Other"),
+    ]
+    SECTION_KEYS = [value for value, _label in SECTION_CHOICES]
+
+    # reference_type -> section. Anything not listed (None, "product") is
+    # "other". qr_payments is never derived here - see the section field.
+    _REFERENCE_TO_SECTION = {
+        "order": "orders",
+        "return": "returns",
+        "complaint": "complaints",
+    }
+
     store = models.ForeignKey(
         "stores.Store",
         on_delete=models.CASCADE,
@@ -68,6 +87,20 @@ class Notification(models.Model):
         blank=True,
     )
 
+    # NEW (Dec 2026 - sidebar unread counts): which sidebar page this
+    # notification belongs to. Stored (not computed per request) so counts
+    # are ONE grouped query: COUNT(*) ... GROUP BY section.
+    # Never set by hand in normal code: save() fills it from reference_type
+    # via compute_section(). Only the QR payment notification that goes to
+    # ADMINS passes section="qr_payments" explicitly (payments/views.py),
+    # because it looks exactly like an order notification otherwise.
+    section = models.CharField(
+        max_length=20,
+        choices=SECTION_CHOICES,
+        blank=True,
+        default="",
+    )
+
     is_read = models.BooleanField(default=False)
 
     sent_via = models.CharField(
@@ -81,6 +114,34 @@ class Notification(models.Model):
     class Meta:
         db_table = "notifications"
         ordering = ["-created_at"]
+        # NEW (Dec 2026): counts / unread-references / mark-read-by-reference
+        # all filter by user + is_read first.
+        indexes = [
+            models.Index(
+                fields=["user", "is_read", "section"],
+                name="notif_user_read_section_idx",
+            ),
+            models.Index(
+                fields=["user", "is_read", "reference_type"],
+                name="notif_user_read_reftype_idx",
+            ),
+        ]
+
+    # THE one place the section rule lives (besides the QR flag above).
+    @classmethod
+    def compute_section(cls, reference_type):
+        return cls._REFERENCE_TO_SECTION.get(reference_type, "other")
+
+    def save(self, *args, **kwargs):
+        # Fill section automatically so EVERY creation path gets it, even
+        # the ones that call Notification.objects.create() directly
+        # (apps/returns/views.py complaint replies, etc.).
+        if not self.section:
+            self.section = self.compute_section(self.reference_type)
+            update_fields = kwargs.get("update_fields")
+            if update_fields is not None and "section" not in update_fields:
+                kwargs["update_fields"] = list(update_fields) + ["section"]
+        super().save(*args, **kwargs)
 
     def __str__(self):
         return f"{self.title} → {self.user.email if self.user else 'broadcast'}"

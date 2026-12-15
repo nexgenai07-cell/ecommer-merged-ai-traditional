@@ -60,7 +60,12 @@ class CategoryViewSet(viewsets.ModelViewSet):
     }
 
     def get_queryset(self):
-        queryset = Category.objects.filter(is_delete=False)
+        # prefetch_related: related_categories is shown on every category
+        # object (list / retrieve / create / update) - one extra query for
+        # the whole page instead of one per category.
+        queryset = Category.objects.filter(is_delete=False).prefetch_related(
+            "related_categories"
+        )
 
         # Customers and guests only see active categories.
         # Admins see both active and inactive categories.

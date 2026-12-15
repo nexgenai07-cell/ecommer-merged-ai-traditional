@@ -5,7 +5,7 @@ from django.db.models import F, Sum
 
 from .models import Product, ProductVariant, StockMovement
 from apps.notifications.utils import create_notification
-from .signals import broadcast_product   # NEW (Sep 2026): live stock update
+from .signals import broadcast_product, broadcast_product_detail   # NEW (Sep 2026): live stock update; Dec 2026: detail page refresh
 
 
 # NEW (Notification Triggers Addendum, Item 17): "Low stock alert".
@@ -255,6 +255,10 @@ def sync_product_stock_from_variants(
             )
 
         broadcast_product(locked)
+        # NEW (Dec 2026): variant stock is changed with .update() (no signal), but the
+        # product detail page shows each variant's own stock (in_stock / available_stock),
+        # so tell the open detail pages to refetch.
+        broadcast_product_detail(locked.id, locked.store_id)
 
         check_low_stock_notification(
             locked,

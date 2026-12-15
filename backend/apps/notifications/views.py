@@ -1,9 +1,10 @@
 # PATH: apps/notifications/views.py
 
 from django.contrib.auth import get_user_model
-from django.db.models import Q
+from django.db.models import Max, Q
 from rest_framework import viewsets, permissions, mixins, status
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -12,6 +13,7 @@ from .models import Notification
 from .serializers import NotificationSerializer
 from .utils import create_notification
 from .customer_names import customer_names_for
+from .counts import visible_notifications, unread_summary, push_counts
 from apps.ai.audit import log_manual_admin_action as log_admin_action
 from .email_broadcast import get_email_recipients, send_notification_email
 from apps.users.permissions import IsAdmin
@@ -27,57 +29,27 @@ class NotificationViewSet(
     GET  /api/v1/notifications/{id}/             -> retrieve a single notification
     PUT  /api/v1/notifications/{id}/read/        -> mark one as read
     POST /api/v1/notifications/mark-all-read/    -> mark all of the user's unread notifications as read
+    GET  /api/v1/notifications/unread-references/?section=orders -> ids of items with unread notifications
+    POST /api/v1/notifications/mark-read-by-reference/           -> mark all notifications of one order/return/complaint as read
     """
 
     serializer_class = NotificationSerializer
     permission_classes = [permissions.IsAuthenticated]
     pagination_class = StandardResultsPagination
 
-    # Returns every notification visible to the logged-in user.
-    # This intentionally does not apply type/is_read filters because list()
-    # uses it to calculate the total unread count correctly.
-    #
-    # FIX (Sep 2026 — new customers were seeing old notifications): the
-    # user__isnull=True branch matches broadcast notifications, which are
-    # visible to every customer of the store (see SendNotificationView).
-    # It previously matched ALL broadcast notifications regardless of when
-    # they were created, so a brand-new customer immediately saw every
-    # promotion/system broadcast ever sent before they even registered.
-    # Notifications targeted at this specific user (user=self.request.user)
-    # don't have this problem — they can only exist for an already-
-    # registered user — so only the broadcast branch needs the extra
-    # created_at >= registration-date filter.
-    #
-    # UPDATED (role-based): broadcasts (user=null) are messages an admin
-    # sends TO customers, so they are only ever visible to customers.
-    # Admins/moderators only see notifications addressed to themselves
-    # (new order, return, complaint, ...). Before this, a broadcast also
-    # showed up in the admin's own notification list (the admin's own
-    # sent messages), and because a broadcast is ONE shared row, a
-    # customer reading it flipped it to "read" for the admin too.
+    # Returns every notification visible to the logged-in user. This
+    # intentionally does not apply type/is_read/section filters because
+    # list() uses it to calculate the unread counts correctly.
+    # The visibility rules (customer vs admin, broadcasts, promotion) now
+    # live in counts.visible_notifications() so the counts, the new
+    # endpoints and the WebSocket event all share exactly the same rule.
     def get_base_queryset(self):
-        user = self.request.user
-        if getattr(user, "role", None) != "customer":
-            # UPDATED (Oct 2026): admins only see notifications that were
-            # sent TO them (new order, return, complaint, ...). "promotion"
-            # is the type an admin SENDS to customers (offers, cart
-            # reminders) - it is never meant for an admin's own inbox, so
-            # it is excluded here. This also hides old promotion rows that
-            # were wrongly created for an admin account before the fix.
-            return (
-                Notification.objects.filter(user=user)
-                .exclude(type="promotion")
-                .order_by("-created_at")
-            )
-
-        return Notification.objects.filter(
-            Q(user=user)
-            | Q(user__isnull=True, created_at__gte=user.created_at)
-        ).order_by("-created_at")
+        return visible_notifications(self.request.user)
 
     # Applies optional notification-list filters:
     # ?type=order|promotion|system
     # ?is_read=true|false
+    # ?section=orders|returns|complaints|qr_payments|other  (list only)
     def get_queryset(self):
         queryset = self.get_base_queryset()
 
@@ -90,6 +62,21 @@ class NotificationViewSet(
             queryset = queryset.filter(is_read=True)
         elif is_read == "false":
             queryset = queryset.filter(is_read=False)
+
+        # NEW (Dec 2026): section filter. Only for the list endpoint, so a
+        # stray ?section= can never break retrieve / mark-read.
+        section = self.request.query_params.get("section")
+        if section is not None and self.action == "list":
+            if section not in Notification.SECTION_KEYS:
+                # Same error shape as the other endpoints of this app
+                # (see Send Notification): {"error", "accepted_values"}.
+                raise ValidationError(
+                    {
+                        "error": f"Invalid section '{section}'.",
+                        "accepted_values": Notification.SECTION_KEYS,
+                    }
+                )
+            queryset = queryset.filter(section=section)
 
         return queryset
 
@@ -104,12 +91,9 @@ class NotificationViewSet(
     # total. Additive only — unread_count and results are unchanged.
     def list(self, request, *args, **kwargs):
         queryset = self.filter_queryset(self.get_queryset())
-        base_unread = self.get_base_queryset().filter(is_read=False)
-        unread_count = base_unread.count()
-        unread_by_type = {
-            value: base_unread.filter(type=value).count()
-            for value, _label in Notification.TYPE_CHOICES
-        }
+        # NEW (Dec 2026): one grouped query for unread_count,
+        # unread_by_type and unread_by_section (see counts.py).
+        summary = unread_summary(request.user)
 
         # NEW: customer names for admin notifications, looked up for the
         # whole page at once (see customer_names.py).
@@ -123,8 +107,9 @@ class NotificationViewSet(
             serializer = self.get_serializer(page, many=True)
             serializer.child.context["customer_names"] = names_for(page)
             response = self.get_paginated_response(serializer.data)
-            response.data["unread_count"] = unread_count
-            response.data["unread_by_type"] = unread_by_type
+            response.data["unread_count"] = summary["unread_count"]
+            response.data["unread_by_type"] = summary["unread_by_type"]
+            response.data["unread_by_section"] = summary["unread_by_section"]
             return response
 
         items = list(queryset)
@@ -132,8 +117,9 @@ class NotificationViewSet(
         serializer.child.context["customer_names"] = names_for(items)
         return Response(
             {
-                "unread_count": unread_count,
-                "unread_by_type": unread_by_type,
+                "unread_count": summary["unread_count"],
+                "unread_by_type": summary["unread_by_type"],
+                "unread_by_section": summary["unread_by_section"],
                 "results": serializer.data,
             }
         )
@@ -144,6 +130,8 @@ class NotificationViewSet(
         notification = self.get_object()
         notification.is_read = True
         notification.save(update_fields=["is_read"])
+        # NEW (Dec 2026): keep every open tab/device in sync.
+        push_counts(request.user)
         return Response(NotificationSerializer(notification).data)
 
     # Marks all unread notifications visible to the current user as read.
@@ -152,10 +140,122 @@ class NotificationViewSet(
         updated_count = self.get_base_queryset().filter(is_read=False).update(
             is_read=True
         )
+        # NEW (Dec 2026): keep every open tab/device in sync.
+        push_counts(request.user)
         return Response(
             {
                 "message": "All notifications marked as read.",
                 "updated_count": updated_count,
+            }
+        )
+
+    # NEW (Dec 2026): GET /api/v1/notifications/unread-references/?section=orders
+    # Which items (orders / returns / complaints / QR payments) still have an
+    # UNREAD notification for this account - the frontend highlights those
+    # rows on its list pages. Same visibility and per-account read state as
+    # the list endpoint. Not paginated: capped at 500 ids, newest first.
+    UNREAD_REFERENCES_LIMIT = 500
+
+    @action(detail=False, methods=["get"], url_path="unread-references")
+    def unread_references(self, request):
+        section = request.query_params.get("section")
+        if section not in Notification.SECTION_KEYS:
+            return Response(
+                {
+                    "error": "section is required and must be a valid section.",
+                    "accepted_values": Notification.SECTION_KEYS,
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # "other" has no reference (broadcasts, general messages) - nothing
+        # to highlight.
+        if section == "other":
+            return Response(
+                {
+                    "section": section,
+                    "count": 0,
+                    "truncated": False,
+                    "reference_ids": [],
+                }
+            )
+
+        limit = self.UNREAD_REFERENCES_LIMIT
+        rows = (
+            self.get_base_queryset()
+            .filter(is_read=False, section=section)
+            .exclude(reference_id__isnull=True)
+            .exclude(reference_id="")
+            .order_by()  # drop default ordering so GROUP BY stays per reference
+            .values("reference_id")
+            .annotate(latest=Max("created_at"))
+            .order_by("-latest")[: limit + 1]
+        )
+        reference_ids = [row["reference_id"] for row in rows]
+        truncated = len(reference_ids) > limit
+        reference_ids = reference_ids[:limit]
+
+        return Response(
+            {
+                "section": section,
+                "count": len(reference_ids),
+                "truncated": truncated,
+                "reference_ids": reference_ids,
+            }
+        )
+
+    # NEW (Dec 2026): POST /api/v1/notifications/mark-read-by-reference/
+    # Body: {"reference_type": "order", "reference_id": "ORD-2026-00017"}
+    # Marks every UNREAD notification of THIS account for that item as read,
+    # in one UPDATE. Nothing unread (or unknown reference) is NOT an error:
+    # 200 with updated_count 0, because the frontend calls this every time
+    # an item is opened. Only the caller's own notifications are touched.
+    @action(detail=False, methods=["post"], url_path="mark-read-by-reference")
+    def mark_read_by_reference(self, request):
+        data = request.data if hasattr(request.data, "get") else {}
+        reference_type = data.get("reference_type")
+        reference_id = data.get("reference_id")
+
+        if reference_type not in ("order", "return", "complaint"):
+            return Response(
+                {
+                    "error": "reference_type must be order, return or complaint.",
+                    "accepted_values": ["order", "return", "complaint"],
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Return / complaint ids are numbers, so a number is accepted and
+        # turned into text (reference_id is stored as text).
+        if isinstance(reference_id, int) and not isinstance(reference_id, bool):
+            reference_id = str(reference_id)
+        if not isinstance(reference_id, str) or not reference_id.strip():
+            return Response(
+                {"error": "reference_id must be a non-empty string."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        reference_id = reference_id.strip()
+
+        updated_count = (
+            self.get_base_queryset()
+            .filter(
+                is_read=False,
+                reference_type=reference_type,
+                reference_id=reference_id,
+            )
+            .update(is_read=True)
+        )
+
+        # The new totals, after the update, so the frontend can refresh
+        # every badge without another request.
+        summary = unread_summary(request.user)
+        push_counts(request.user, summary)
+
+        return Response(
+            {
+                "updated_count": updated_count,
+                "unread_count": summary["unread_count"],
+                "unread_by_section": summary["unread_by_section"],
             }
         )
 

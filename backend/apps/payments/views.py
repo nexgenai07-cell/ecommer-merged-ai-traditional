@@ -571,6 +571,7 @@ class QRProofUploadView(APIView):
             notification_type="system",
             reference_type="order",
             reference_id=order_number,
+            section="qr_payments",
         )
 
         # NEW (Sep 2026 — order status update emails)
