@@ -236,10 +236,18 @@ MONEY_FIELD = DecimalField(max_digits=14, decimal_places=2)
 ITEM_REVENUE_EXPR = ExpressionWrapper(
     F("price") * F("quantity"), output_field=MONEY_FIELD
 )
-ITEM_COST_EXPR = ExpressionWrapper(
-    F("product__purchase_price") * F("quantity"), output_field=MONEY_FIELD
+# A variant item costs its variant's purchase_price. Plain products, and
+# old variants with no cost entered yet, use the product's purchase_price.
+ITEM_UNIT_COST = Coalesce(
+    "variant__purchase_price", "product__purchase_price", output_field=MONEY_FIELD
 )
-ITEM_HAS_COST = Q(product__isnull=False, product__purchase_price__isnull=False)
+ITEM_COST_EXPR = ExpressionWrapper(
+    ITEM_UNIT_COST * F("quantity"), output_field=MONEY_FIELD
+)
+ITEM_HAS_COST = (
+    Q(variant__purchase_price__isnull=False)
+    | Q(product__purchase_price__isnull=False)
+)
 
 
 def concept_aggregates(include_orders=False):
@@ -691,7 +699,7 @@ class ProfitReportView(APIView):
 
     Built from actual OrderItem rows, so an order keeps the selling
     price it was placed at even if Product.price changes later. Cost is
-    the product's CURRENT purchase_price (OrderItem has no cost
+    the variant's (or product's) CURRENT purchase_price (OrderItem has no cost
     snapshot) — if cost changes over time and exact history matters,
     purchase_price would need copying onto OrderItem at checkout, the
     way `price` already is. Known limitation, not fixed here.

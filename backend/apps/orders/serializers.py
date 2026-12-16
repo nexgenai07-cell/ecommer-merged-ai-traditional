@@ -6,14 +6,7 @@ from datetime import timedelta
 from rest_framework import serializers
 from .models import Customer, Order, OrderItem, OrderStatusHistory, Payment
 from .locations import check_city_province
-from apps.users.phone_validation import validate_pk_phone
-
-# Pakistani mobile/landline numbers: optional +92 or leading 0, then 9-11
-# digits. Kept permissive on purpose (spaces/dashes stripped before check)
-# so real numbers aren't rejected, but garbage input is (B15).
-# UPDATED (Oct 2026): strict Pakistani mobile only - 03XXXXXXXXX or
-# +923XXXXXXXXX (same rule as users/phone_validation.py).
-PHONE_RE = re.compile(r'^(03\d{9}|\+923\d{9})$')
+from .phone_utils import PHONE_ERROR, is_valid_local_phone, to_local_phone
 
 # Pakistan Post uses 5-digit postal codes. Field stays optional (B18) —
 # this only runs when the customer actually typed something in.
@@ -838,9 +831,9 @@ class CheckoutSerializer(serializers.Serializer):
     def validate_alternative_phone(self, value):
         if value is None or not str(value).strip():
             return ""  # optional
-        cleaned, error = validate_pk_phone(value)
-        if error:
-            raise serializers.ValidationError(error)
+        cleaned = to_local_phone(str(value))
+        if not is_valid_local_phone(cleaned):
+            raise serializers.ValidationError(PHONE_ERROR)
         return cleaned
 
     # FIX (B15): this is the "number field bug during checkout" — there
@@ -848,11 +841,11 @@ class CheckoutSerializer(serializers.Serializer):
     # (letters, wrong length, missing country/area code) were accepted and
     # silently stored.
     def validate_phone(self, value):
-        cleaned = re.sub(r'[\s-]', '', value)
-        if cleaned and not PHONE_RE.match(cleaned):
-            raise serializers.ValidationError(
-                "Enter a valid phone number, e.g. 03001234567 or +923001234567."
-            )
+        if not (value or "").strip():
+            return ""  # optional
+        cleaned = to_local_phone(value)
+        if not is_valid_local_phone(cleaned):
+            raise serializers.ValidationError(PHONE_ERROR)
         return cleaned
 
     # NEW (Sep 2026): the typed city must belong to the selected province.
@@ -1020,9 +1013,9 @@ class SaveAddressSerializer(serializers.Serializer):
         return value
 
     def validate_phone(self, value):
-        cleaned = re.sub(r'[\s-]', '', value or "")
-        if cleaned and not PHONE_RE.match(cleaned):
-            raise serializers.ValidationError(
-                "Enter a valid phone number, e.g. 03001234567 or +923001234567."
-            )
+        if not (value or "").strip():
+            return ""  # optional
+        cleaned = to_local_phone(value)
+        if not is_valid_local_phone(cleaned):
+            raise serializers.ValidationError(PHONE_ERROR)
         return cleaned

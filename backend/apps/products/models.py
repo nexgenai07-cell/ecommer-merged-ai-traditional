@@ -87,6 +87,10 @@ class Product(models.Model):
     #   specifications: [{"label": "Sensor", "value": "24.2 MP Full-frame"}, ...]
     #   features:       [{"title": "Weather-Sealed Body", "description": "..."}, ...]
     # Validated in ProductCreateUpdateSerializer (serializers.py).
+    # Optional badge typed by the admin ("Try Now", "Editor's Choice").
+    # All other badges are calculated, see badges.py.
+    custom_badge = models.CharField(max_length=30, blank=True, default="")
+
     specifications = models.JSONField(default=list, blank=True)
     features = models.JSONField(default=list, blank=True)
 
@@ -314,6 +318,17 @@ class ProductVariant(models.Model):
         decimal_places=2,
         null=True,
         blank=True,
+    )
+
+    # Admin-only cost price of THIS variant (each color / size has its own).
+    # Compulsory in the API; null is only for variants created before this
+    # field existed. Never shown to customers.
+    purchase_price = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="Admin-only cost price of this variant.",
     )
 
     total_stock = models.PositiveIntegerField(

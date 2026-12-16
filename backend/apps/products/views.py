@@ -1,4 +1,5 @@
 # PATH: apps/products/views.py
+import json
 from decimal import Decimal, InvalidOperation
 
 from rest_framework import viewsets, permissions, status, filters
@@ -36,7 +37,7 @@ from core.pagination import StandardResultsPagination
 class ProductViewSet(viewsets.ModelViewSet):
     """
     GET    /api/v1/products/             -> list (anyone)
-    POST   /api/v1/products/             -> create (admin only)
+    POST   /api/v1/products/             -> create (admin only); optional "variants" list creates them in the same request
     GET    /api/v1/products/{id}/        -> retrieve (anyone)
     PUT    /api/v1/products/{id}/        -> update (admin only)
     DELETE /api/v1/products/{id}/        -> soft delete (admin only)
@@ -163,8 +164,74 @@ class ProductViewSet(viewsets.ModelViewSet):
             request=self.request,
         )
 
+    # Most variants accepted in one "Add Product" request.
+    MAX_VARIANTS_ON_CREATE = 100
+
+    def _parse_variants(self, request):
+        """
+        "variants" of the create request: a real list (JSON body) or a JSON
+        string (multipart/form-data, needed when an image file is sent).
+        Missing / empty means a product without variants.
+        """
+        raw = request.data.get("variants")
+        if isinstance(raw, str):
+            raw = raw.strip()
+            if not raw:
+                return []
+            try:
+                raw = json.loads(raw)
+            except ValueError:
+                raise DRFValidationError({"variants": ["Send a valid JSON list."]})
+        if raw is None:
+            return []
+        if not isinstance(raw, list) or not all(isinstance(i, dict) for i in raw):
+            raise DRFValidationError({"variants": ["Must be a list of objects."]})
+        if len(raw) > self.MAX_VARIANTS_ON_CREATE:
+            raise DRFValidationError(
+                {"variants": [f"At most {self.MAX_VARIANTS_ON_CREATE} variants are allowed."]}
+            )
+        return raw
+
+    def _record_initial_variant_stock(self, request, product, variant):
+        if variant.total_stock > 0:
+            StockMovement.objects.create(
+                product=product,
+                variant=variant,
+                changed_by=request.user,
+                old_stock=0,
+                new_stock=variant.total_stock,
+                delta=variant.total_stock,
+                reason='restock',
+                note='Initial stock of new variant',
+            )
+
+    def _create_variants(self, request, product, rows):
+        """Must run inside a transaction: one bad row cancels everything."""
+        variants = []
+        for number, row in enumerate(rows, start=1):
+            serializer = ProductVariantWriteSerializer(
+                data=row,
+                context={'request': request, 'product': product},
+            )
+            try:
+                serializer.is_valid(raise_exception=True)
+            except DRFValidationError as exc:
+                raise DRFValidationError(
+                    {"variants": {f"Variant {number}": exc.detail}}
+                )
+            variant = serializer.save(product=product)
+            self._record_initial_variant_stock(request, product, variant)
+            variants.append(variant)
+        sync_product_stock_from_variants(product)
+        return variants
+
     def create(self, request, *args, **kwargs):
-        serializer = self.get_serializer(data=request.data)
+        from django.db import transaction
+
+        variant_rows = self._parse_variants(request)
+        context = self.get_serializer_context()
+        context["has_new_variants"] = bool(variant_rows)
+        serializer = self.get_serializer(data=request.data, context=context)
         serializer.is_valid(raise_exception=True)
 
         # NEW (Dec 2026 - "new things" #2): "image_url" (an image on any
@@ -177,7 +244,17 @@ class ProductViewSet(viewsets.ModelViewSet):
             if error:
                 return error
 
-        product = serializer.save()
+        variants = []
+        with transaction.atomic():
+            if variant_rows:
+                # Stock of a product with variants is the sum of the
+                # variants' stock, so product-level stock is ignored.
+                for key in ("total_stock", "reserved_stock", "stock"):
+                    serializer.validated_data.pop(key, None)
+            product = serializer.save()
+            if variant_rows:
+                variants = self._create_variants(request, product, variant_rows)
+                product.refresh_from_db()
 
         if image:
             ProductImage.objects.create(
@@ -199,6 +276,16 @@ class ProductViewSet(viewsets.ModelViewSet):
             },
             request=request,
         )
+        for variant in variants:
+            self._log_variant_action(
+                request, product, "create_variant", variant.id,
+                new_data={
+                    "product": product.name,
+                    "variant": variant.label,
+                    "price": str(variant.price),
+                    "total_stock": variant.total_stock,
+                },
+            )
 
         response_serializer = ProductDetailSerializer(
             product,
@@ -1098,7 +1185,8 @@ class ProductViewSet(viewsets.ModelViewSet):
         POST /api/v1/products/{id}/variants/  -> create a variant (admin)
 
         POST body: color, size (at least one), color_hex (optional),
-        price, original_price (optional), total_stock (starting stock),
+        price, original_price (optional), purchase_price (required),
+        total_stock (starting stock),
         is_active (optional).
         """
         from django.db import transaction
@@ -1155,17 +1243,7 @@ class ProductViewSet(viewsets.ModelViewSet):
                     product=product, variant__isnull=True
                 ).delete()
 
-            if variant.total_stock > 0:
-                StockMovement.objects.create(
-                    product=product,
-                    variant=variant,
-                    changed_by=request.user,
-                    old_stock=0,
-                    new_stock=variant.total_stock,
-                    delta=variant.total_stock,
-                    reason='restock',
-                    note='Initial stock of new variant',
-                )
+            self._record_initial_variant_stock(request, product, variant)
 
             sync_product_stock_from_variants(
                 product,

@@ -30,7 +30,9 @@
 # chart show the cost in the period the stock was bought.
 #
 # Products with variants use their variants' stock; products without variants
-# use their own. Products with no purchase_price are left out.
+# use their own. Each variant is costed at its own purchase_price (the
+# product's is used only for an old variant that has none yet). Stock with
+# no purchase_price at all is left out.
 
 import datetime as dt
 from decimal import Decimal
@@ -86,7 +88,7 @@ def purchased_stock_cost(start_date, end_date, period="daily"):
 
     products = {
         p["id"]: p
-        for p in Product.objects.filter(purchase_price__isnull=False).values(
+        for p in Product.objects.values(
             "id", "purchase_price", "total_stock", "created_at"
         )
     }
@@ -95,11 +97,12 @@ def purchased_stock_cost(start_date, end_date, period="daily"):
         return result
 
     variants = list(
-        ProductVariant.objects.filter(product_id__in=products.keys()).values(
-            "id", "product_id", "total_stock", "created_at"
+        ProductVariant.objects.values(
+            "id", "product_id", "purchase_price", "total_stock", "created_at"
         )
     )
     variant_product_ids = {v["product_id"] for v in variants}
+    variant_costs = {v["id"]: v["purchase_price"] for v in variants}
 
     # Sum of ALL stock changes per (product, variant). Initial stock is
     # whatever is left of the current stock after removing them.
@@ -110,23 +113,26 @@ def purchased_stock_cost(start_date, end_date, period="daily"):
         .annotate(total=Sum("delta"))
     }
 
-    events = []  # (product_id, date, units)
+    events = []  # (unit_cost, date, units)
 
-    def add(product_id, when, units):
+    def add(product_id, variant_id, when, units):
         day = _local_date(when)
-        if units <= 0 or day is None:
+        unit_cost = variant_costs.get(variant_id)
+        if unit_cost is None:
+            unit_cost = products[product_id]["purchase_price"]
+        if units <= 0 or day is None or unit_cost is None:
             return
-        events.append((product_id, day, units))
+        events.append((unit_cost, day, units))
 
     # Starting stock.
     for pid, p in products.items():
         if pid in variant_product_ids:
             continue
         initial = p["total_stock"] - delta_sum.get((pid, None), 0)
-        add(pid, p["created_at"], max(initial, 0))
+        add(pid, None, p["created_at"], max(initial, 0))
     for v in variants:
         initial = v["total_stock"] - delta_sum.get((v["product_id"], v["id"]), 0)
-        add(v["product_id"], v["created_at"], max(initial, 0))
+        add(v["product_id"], v["id"], v["created_at"], max(initial, 0))
 
     # Restocks and other positive manual additions.
     for m in StockMovement.objects.filter(
@@ -139,14 +145,14 @@ def purchased_stock_cost(start_date, end_date, period="daily"):
         # plain products from their own (variant-less) movements.
         if has_variants != (m["variant_id"] is not None):
             continue
-        add(m["product_id"], m["created_at"], m["delta"])
+        add(m["product_id"], m["variant_id"], m["created_at"], m["delta"])
 
-    for pid, day, units in events:
+    for unit_cost, day, units in events:
         if start and day < start:
             continue
         if end and day > end:
             continue
-        cost = (products[pid]["purchase_price"] * units).quantize(Decimal("0.01"))
+        cost = (unit_cost * units).quantize(Decimal("0.01"))
         bucket = result["by_bucket"].setdefault(
             bucket_start(day, period), {"cost": Decimal("0.00"), "units": 0}
         )

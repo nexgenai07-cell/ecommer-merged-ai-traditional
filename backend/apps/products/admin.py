@@ -16,7 +16,7 @@ class ProductImageInline(admin.TabularInline):
 class ProductVariantInline(admin.TabularInline):
     model = ProductVariant
     extra = 0
-    fields = ['color', 'color_hex', 'size', 'price', 'original_price', 'total_stock', 'reserved_stock', 'is_active', 'is_delete']
+    fields = ['color', 'color_hex', 'size', 'price', 'original_price', 'purchase_price', 'total_stock', 'reserved_stock', 'is_active', 'is_delete']
 
 
 @admin.register(Product)

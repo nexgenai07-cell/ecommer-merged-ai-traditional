@@ -4,12 +4,11 @@ import re
 
 from rest_framework import serializers
 from .models import Address
+from .phone_utils import PHONE_ERROR, is_valid_local_phone, to_local_phone
 
 # Reused as-is from serializers.py (checkout) so address-book validation
 # matches checkout validation exactly.
-# UPDATED (Oct 2026): strict Pakistani mobile only - 03XXXXXXXXX or
-# +923XXXXXXXXX (same rule as users/phone_validation.py).
-PHONE_RE = re.compile(r'^(03\d{9}|\+923\d{9})$')
+# Phone rules live in phone_utils.py.
 POSTAL_CODE_RE = re.compile(r'^\d{4,6}$')
 CITY_RE = re.compile(r'^[A-Za-z\s]+$')
 CITY_MAX_LENGTH = 30
@@ -82,9 +81,9 @@ class AddressWriteSerializer(serializers.ModelSerializer):
         return value
 
     def validate_phone(self, value):
-        cleaned = re.sub(r'[\s-]', '', value or "")
-        if cleaned and not PHONE_RE.match(cleaned):
-            raise serializers.ValidationError(
-                "Enter a valid phone number, e.g. 03001234567 or +923001234567."
-            )
+        if not (value or "").strip():
+            return ""  # optional
+        cleaned = to_local_phone(value)
+        if not is_valid_local_phone(cleaned):
+            raise serializers.ValidationError(PHONE_ERROR)
         return cleaned

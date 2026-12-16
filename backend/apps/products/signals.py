@@ -195,3 +195,32 @@ def discount_saved(sender, instance, created, raw=False, **kwargs):
             push(user_group(user_id), "coupon_update", payload)
     except Exception:
         logger.exception("coupon live push failed for discount %s", getattr(instance, "id", None))
+
+
+# ------------------------------------------------------------------
+# Badges depend on reviews ("Top Rated") and orders ("Best Seller",
+# "Trending", "Popular"), so tell open pages when those change.
+# ------------------------------------------------------------------
+@receiver(post_save, sender="products.Review")
+@receiver(post_delete, sender="products.Review")
+def review_changed(sender, instance, raw=False, **kwargs):
+    if raw:
+        return
+    broadcast_product_detail(instance.product_id)
+
+
+@receiver(post_save, sender="orders.Order")
+def order_changes_badges(sender, instance, created, raw=False, update_fields=None, **kwargs):
+    # A new order is not paid yet; only later status changes count.
+    if raw or created:
+        return
+    if update_fields is not None and "status" not in update_fields:
+        return
+    try:
+        product_ids = set(
+            instance.items.exclude(product_id=None).values_list("product_id", flat=True)
+        )
+        for product_id in product_ids:
+            broadcast_product_detail(product_id, instance.store_id)
+    except Exception:
+        logger.exception("badge live push failed for order %s", instance.pk)

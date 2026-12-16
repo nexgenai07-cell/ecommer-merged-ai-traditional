@@ -4,10 +4,10 @@ from rest_framework import serializers
 from .models import Wishlist, WishlistItem
 from apps.products.models import Product
 from apps.products.card_stats import CardStatsMixin, card_stats_for_products
-from apps.products.serializers import SaleFieldsMixin
+from apps.products.serializers import BadgeMixin, SaleFieldsMixin
 
 
-class WishlistProductSerializer(SaleFieldsMixin, CardStatsMixin, serializers.ModelSerializer):
+class WishlistProductSerializer(BadgeMixin, SaleFieldsMixin, CardStatsMixin, serializers.ModelSerializer):
     primary_image = serializers.SerializerMethodField()
     # in_stock is a model property already redefined as available_stock > 0
     # (see products/models.py Product.in_stock) — no change needed here.
@@ -32,7 +32,9 @@ class WishlistProductSerializer(SaleFieldsMixin, CardStatsMixin, serializers.Mod
     # NEW (Dec 2026 - sale campaigns): sale_price / final_price / sale.
     def to_representation(self, instance):
         data = super().to_representation(instance)
-        return self._add_sale_fields(data, self._quote(instance))
+        quote = self._quote(instance)
+        data = self._add_sale_fields(data, quote)
+        return self._add_badges(data, instance, quote)
 
     def get_category(self, obj):
         if obj.category:

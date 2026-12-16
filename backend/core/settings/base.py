@@ -134,6 +134,7 @@ INSTALLED_APPS = [
 # -------------------------------------------------
 
 MIDDLEWARE = [
+    'core.checkout_timing.CheckoutTimingMiddleware',  # temporary: checkout timing
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'whitenoise.middleware.WhiteNoiseMiddleware',

@@ -2,12 +2,14 @@
 
 import json
 import re
+from decimal import Decimal
 
 from rest_framework import serializers
 from django.db.models import Avg, Sum
 from .models import Product, ProductImage, ProductVariant, ProductHistory, StockMovement
 from .card_stats import CardStatsMixin
 from .pricing import PriceBook
+from .badges import get_product_badges
 
 
 # NEW (Production SKU validation spec, Sep 2026)
@@ -89,7 +91,25 @@ class ProductImageSerializer(serializers.ModelSerializer):
 # UPDATED: ProductListSerializer with new stock fields
 # as per PDF Part 2 Item 5
 # ============================================================
-class ProductListSerializer(SaleFieldsMixin, CardStatsMixin, serializers.ModelSerializer):
+class BadgeMixin:
+    """Adds "badge" (main one, or null) and "badges" to a product's data.
+    `data` must already hold total_sold / average_rating / review_count."""
+
+    def _add_badges(self, data, product, quote):
+        badges = get_product_badges(
+            product,
+            quote=quote,
+            total_sold=data["total_sold"],
+            average_rating=data["average_rating"],
+            review_count=data["review_count"],
+            cache=self.context.setdefault("badge_cache", {}),
+        )
+        data["badge"] = badges[0] if badges else None
+        data["badges"] = badges
+        return data
+
+
+class ProductListSerializer(BadgeMixin, SaleFieldsMixin, CardStatsMixin, serializers.ModelSerializer):
     primary_image = serializers.SerializerMethodField()
     category = serializers.SerializerMethodField()
 
@@ -153,7 +173,9 @@ class ProductListSerializer(SaleFieldsMixin, CardStatsMixin, serializers.ModelSe
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
-        return self._add_sale_fields(data, self._quote(instance))
+        quote = self._quote(instance)
+        data = self._add_sale_fields(data, quote)
+        return self._add_badges(data, instance, quote)
 
     # Returns category details instead of only the category ID.
     def get_category(self, obj):
@@ -312,6 +334,7 @@ class ProductVariantSerializer(SaleFieldsMixin, serializers.ModelSerializer):
             "total_stock",
             "reserved_stock",
             "is_active",
+            "purchase_price",
         ]
 
     def get_discount_percent(self, obj):
@@ -327,7 +350,7 @@ class ProductVariantSerializer(SaleFieldsMixin, serializers.ModelSerializer):
         data = super().to_representation(instance)
         self._add_sale_fields(data, self._quote(instance.product, instance))
         if not _request_is_admin(self.context):
-            for key in ("total_stock", "reserved_stock", "is_active"):
+            for key in ("total_stock", "reserved_stock", "is_active", "purchase_price"):
                 data.pop(key, None)
         return data
 
@@ -350,6 +373,37 @@ class ProductVariantWriteSerializer(serializers.ModelSerializer):
         required=False, allow_blank=True, max_length=7
     )
     total_stock = serializers.IntegerField(required=False, min_value=0)
+    # Compulsory for every variant. On update a MISSING key is allowed when
+    # the variant already has a saved value (see __init__), a blank one is not.
+    purchase_price = serializers.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        min_value=Decimal("0"),
+        required=True,
+        allow_null=False,
+        error_messages={
+            "required": "Purchase price is required.",
+            "null": "Purchase price is required.",
+            "invalid": "Enter a valid purchase price.",
+            "min_value": "Purchase price cannot be negative.",
+        },
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if getattr(self.instance, "purchase_price", None) is not None:
+            self.fields["purchase_price"].required = False
+
+    def to_internal_value(self, data):
+        # In multipart/form-data DRF treats a blank optional value as
+        # "missing" and would silently keep the old one.
+        if "purchase_price" in data:
+            raw = data.get("purchase_price")
+            if raw is None or (isinstance(raw, str) and not raw.strip()):
+                raise serializers.ValidationError(
+                    {"purchase_price": ["Purchase price is required."]}
+                )
+        return super().to_internal_value(data)
 
     class Meta:
         model = ProductVariant
@@ -360,6 +414,7 @@ class ProductVariantWriteSerializer(serializers.ModelSerializer):
             "size",
             "price",
             "original_price",
+            "purchase_price",
             "total_stock",
             "is_active",
         ]
@@ -463,7 +518,7 @@ class ProductVariantWriteSerializer(serializers.ModelSerializer):
 # ============================================================
 # UPDATED: ProductDetailSerializer with new stock fields
 # ============================================================
-class ProductDetailSerializer(SaleFieldsMixin, serializers.ModelSerializer):
+class ProductDetailSerializer(BadgeMixin, SaleFieldsMixin, serializers.ModelSerializer):
     images = ProductImageSerializer(many=True, read_only=True)
     category = serializers.SerializerMethodField()
 
@@ -539,13 +594,16 @@ class ProductDetailSerializer(SaleFieldsMixin, serializers.ModelSerializer):
             "total_sold",
             "specifications",
             "features",
+            "custom_badge",
             "created_at",
             "updated_at",
         ]
 
     def to_representation(self, instance):
         data = super().to_representation(instance)
-        return self._add_sale_fields(data, self._quote(instance))
+        quote = self._quote(instance)
+        data = self._add_sale_fields(data, quote)
+        return self._add_badges(data, instance, quote)
 
     # Returns category details for the product detail page.
     def get_category(self, obj):
@@ -654,7 +712,20 @@ class ProductDetailSerializer(SaleFieldsMixin, serializers.ModelSerializer):
             group = sorted(group, key=lambda i: not i.is_primary)
             return [i.image.url.replace("http://", "https://") for i in group]
 
+        # Sizes that exist in each color, for the storefront's
+        # "pick a color, then see its sizes" behaviour.
+        sizes_by_color = {}
+
         for variant in self._visible_variants(obj):
+            if variant.color and variant.size:
+                sizes_by_color.setdefault(variant.color.lower(), []).append(
+                    {
+                        "size": variant.size,
+                        "variant_id": variant.id,
+                        "in_stock": variant.in_stock,
+                        "available_stock": max(variant.available_stock, 0),
+                    }
+                )
             if variant.color and variant.color.lower() not in seen_colors:
                 seen_colors.add(variant.color.lower())
                 colors.append(
@@ -667,6 +738,9 @@ class ProductDetailSerializer(SaleFieldsMixin, serializers.ModelSerializer):
             if variant.size and variant.size.lower() not in seen_sizes:
                 seen_sizes.add(variant.size.lower())
                 sizes.append(variant.size)
+
+        for color in colors:
+            color["sizes"] = sizes_by_color.get(color["name"].lower(), [])
 
         return {"colors": colors, "sizes": sizes}
 
@@ -879,6 +953,7 @@ class ProductCreateUpdateSerializer(serializers.ModelSerializer):
             "publish_at",
             "specifications",
             "features",
+            "custom_badge",
         ]
         read_only_fields = ["id"]
 
@@ -898,6 +973,13 @@ class ProductCreateUpdateSerializer(serializers.ModelSerializer):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         instance = getattr(self, "instance", None)
+        # A product with variants takes its cost from each variant, so the
+        # product-level purchase_price is optional for it.
+        if self.context.get("has_new_variants") or (
+            isinstance(instance, Product) and instance.has_variants
+        ):
+            self.fields["purchase_price"].required = False
+            return
         if (
             instance is not None
             and not isinstance(instance, (list, tuple))
@@ -911,7 +993,11 @@ class ProductCreateUpdateSerializer(serializers.ModelSerializer):
         # silently keep the old value. A purchase_price key that is sent
         # but empty/null must still be an error, so it is checked here on
         # the raw input, before DRF's own field handling.
-        if self.instance is not None and "purchase_price" in data:
+        if (
+            self.instance is not None
+            and "purchase_price" in data
+            and not self.instance.has_variants
+        ):
             raw = data.get("purchase_price")
             if raw is None or (isinstance(raw, str) and raw.strip() == ""):
                 raise serializers.ValidationError(

@@ -63,6 +63,7 @@ from apps.users.permissions import IsAdmin, IsCustomer
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from .guest_access import OrderLinkAuthentication, OrderLinkScope
 from apps.users.phone_validation import same_phone
+from .phone_utils import to_local_phone
 
 # FIX (Sep 2026 — Dashboard revenue not updating after status change):
 # DashboardView (apps/analytics/dashboard_views.py) caches its response
@@ -1009,6 +1010,9 @@ class CheckoutView(APIView):
                     city = default_address.city
                     postal_code = default_address.postal_code or ""
                     contact_phone = default_address.phone or ""
+
+        # Numbers saved earlier may still be in +92 form.
+        contact_phone = to_local_phone(contact_phone)
 
         # shipping_address and city are required.
         # postal_code and phone remain optional.
