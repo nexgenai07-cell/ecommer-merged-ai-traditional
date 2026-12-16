@@ -11,18 +11,23 @@ Safe to run multiple times: uses get_or_create.
 """
 
 from decimal import Decimal
+from datetime import timedelta
 import random
 
 import cloudinary.uploader
 from cloudinary import CloudinaryImage
-from django.core.management.base import BaseCommand
+from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 from django.utils.text import slugify
+from django.utils import timezone
 
 from apps.categories.models import Category
 from apps.products.models import Product, ProductImage
 from apps.stores.models import Store
 from apps.users.models import User
+from apps.orders.models import Customer, Address, Order, OrderItem, Payment, OrderStatusHistory
+from apps.payments.models import QRPaymentProof
+from apps.returns.models import Return, Complaint
 
 
 def p(price):
@@ -180,10 +185,297 @@ CATEGORIES = [
 ]
 
 
+# Demo transaction records are intentionally kept separate from CATEGORIES:
+# the original catalogue data above remains unchanged.
+DEMO_CUSTOMER_COUNT = 12
+DEMO_ORDER_COUNT = 30
+DEMO_ORDER_PREFIX = "SEED-DEMO-"
+
+
+def seed_transaction_records(command, store):
+    """Create deterministic, linked demo customers/orders/payments/returns.
+
+    The fixed identifiers make this operation idempotent: running it again
+    reuses existing demo customers and skips already-created demo orders.
+    Existing non-demo records are never deleted or modified.
+    """
+    active_products = list(
+        Product.objects.filter(store=store, is_active=True, is_delete=False)
+        .exclude(price__lte=0).order_by("id")
+    )
+    if not active_products:
+        command.stdout.write(command.style.WARNING(
+            "No active products found; transaction data was not created."
+        ))
+        return
+
+    now = timezone.now()
+    customers = []
+    cities = ["Lahore", "Gujranwala", "Islamabad", "Karachi", "Faisalabad", "Sialkot"]
+    names = [
+        "Ayesha Khan", "Fatima Ahmed", "Hira Malik", "Zainab Ali",
+        "Maham Iqbal", "Sara Hussain", "Maryam Raza", "Noor Sheikh",
+        "Laiba Tariq", "Eman Shah", "Amna Javed", "Dua Aslam",
+    ]
+
+    for index in range(1, DEMO_CUSTOMER_COUNT + 1):
+        email = f"seed.customer.{index:03d}@demo.invalid"
+        user, user_created = User.objects.get_or_create(
+            email=email,
+            defaults={
+                "name": names[index - 1],
+                "phone": f"0300700{index:04d}",
+                "role": "customer",
+                "is_active": True,
+                "email_verified": True,
+                "phone_verified": True,
+            },
+        )
+        if user.role != "customer":
+            command.stdout.write(command.style.WARNING(
+                f"Skipping {email}: an existing non-customer account uses this email."
+            ))
+            continue
+        if user_created:
+            user.set_password("DemoCustomer@123")
+            user.save(update_fields=["password"])
+
+        phone = user.phone or f"0300700{index:04d}"
+        # The Customer model enforces unique non-empty phone per store.
+        # Keep a deterministic alternate if a real profile already owns it.
+        if Customer.objects.filter(store=store, phone=phone).exclude(user=user).exists():
+            phone = f"0300800{index:04d}"
+        customer, _ = Customer.objects.get_or_create(
+            user=user,
+            store=store,
+            defaults={
+                "name": user.name,
+                "phone": phone,
+                "email": email,
+                "address": f"House {index}, Model Town",
+                "city": cities[(index - 1) % len(cities)],
+                "postal_code": f"54{index:04d}",
+            },
+        )
+        customers.append(customer)
+        Address.objects.get_or_create(
+            customer=customer,
+            label="Home",
+            defaults={
+                "shipping_address": f"House {index}, Street {index + 2}, Model Town",
+                "city": cities[(index - 1) % len(cities)],
+                "postal_code": f"54{index:04d}",
+                "phone": customer.phone,
+                "is_default": True,
+            },
+        )
+
+    if not customers:
+        command.stdout.write(command.style.WARNING("No demo customer profiles available."))
+        return
+
+    # Give existing catalogue products a cost price only where it is missing.
+    # Never overwrite a cost price entered by the store owner.
+    for product in active_products:
+        if product.purchase_price is None:
+            product.purchase_price = (product.price * Decimal("0.60")).quantize(Decimal("0.01"))
+            product.save(update_fields=["purchase_price"])
+
+    order_statuses = [
+        "delivered", "delivered", "shipped", "out_for_delivery", "confirmed",
+        "confirmed", "pending_payment", "order_placed", "on_hold", "cancelled",
+    ]
+    payment_methods = ["qr", "stripe"]
+    created_orders = 0
+    created_items = 0
+    created_payments = 0
+
+    for index in range(1, DEMO_ORDER_COUNT + 1):
+        order_number = f"{DEMO_ORDER_PREFIX}{index:04d}"
+        if Order.objects.filter(order_number=order_number).exists():
+            continue
+
+        customer = customers[(index - 1) % len(customers)]
+        status = order_statuses[(index - 1) % len(order_statuses)]
+        method = payment_methods[(index - 1) % len(payment_methods)]
+        # Cancelled orders are represented as refunded; unpaid orders stay unpaid.
+        if status == "cancelled":
+            # Demo cancelled orders represent a paid order awaiting the
+            # store's refund action, not a falsely completed bank refund.
+            payment_status = "refund_pending"
+        elif status in ("pending_payment", "order_placed"):
+            payment_status = "" if status == "order_placed" and method == "qr" else "pending"
+        elif status == "on_hold":
+            if method == "qr" and index % 2 == 0:
+                payment_status = "rejected"
+            else:
+                payment_status = "under_review" if method == "qr" else "pending"
+        else:
+            payment_status = "paid"
+
+        # Two deterministic products per order; quantities and totals are
+        # snapshots, not references to a live cart.
+        product_a = active_products[(index - 1) % len(active_products)]
+        product_b = active_products[(index + 2) % len(active_products)]
+        selected = [(product_a, 1 + (index % 2))]
+        if product_b.pk != product_a.pk and index % 3 != 0:
+            selected.append((product_b, 1))
+        subtotal = sum((prod.price * qty for prod, qty in selected), Decimal("0.00"))
+        shipping_method = "express" if index % 5 == 0 else "standard"
+        shipping_cost = Order.SHIPPING_COSTS[shipping_method]
+        discount = (Decimal("200.00") if index % 7 == 0 else Decimal("0.00"))
+        total_amount = max(Decimal("0.00"), subtotal + shipping_cost - discount)
+
+        order = Order.objects.create(
+            store=store,
+            customer=customer,
+            order_number=order_number,
+            shipping_method=shipping_method,
+            shipping_cost=shipping_cost,
+            total_amount=total_amount,
+            discount_amount=discount,
+            status=status,
+            shipping_address=f"House {index}, Street {index + 2}, Model Town",
+            city=customer.city or "Gujranwala",
+            postal_code=customer.postal_code or "52250",
+            contact_phone=customer.phone,
+            tracking_number=(f"TRK-DEMO-{index:04d}" if status in ("shipped", "out_for_delivery", "delivered") else None),
+            stock_deducted=False,
+        )
+        created_orders += 1
+
+        for product, quantity in selected:
+            OrderItem.objects.create(
+                order=order,
+                product=product,
+                product_name=product.name,
+                price=product.price,
+                quantity=quantity,
+                total_price=(product.price * quantity).quantize(Decimal("0.01")),
+                original_unit_price=product.original_price or product.price,
+            )
+            created_items += 1
+
+        # Create a plausible status timeline without altering stock or invoking
+        # checkout side effects. One current status row is enough for admin UI.
+        OrderStatusHistory.objects.get_or_create(
+            order=order,
+            status=status,
+            defaults={"note": "Demo seed record"},
+        )
+
+        payment = Payment.objects.create(
+            order=order,
+            status=payment_status,
+            amount=total_amount,
+            payment_method=method,
+            refund_method=("manual" if method == "qr" else "automatic") if payment_status == "refund_pending" else None,
+            paid_at=(now - timedelta(days=index % 25)) if payment_status in ("paid", "refund_pending") else None,
+            refunded_at=(now - timedelta(days=index % 12)) if payment_status == "refunded" else None,
+            qr_transaction_id=(f"DEMO-QR-TXN-{index:05d}" if method == "qr" and payment_status in ("paid", "under_review", "refund_pending", "refunded") else None),
+            qr_submitted_at=(now - timedelta(days=index % 10)) if method == "qr" and payment_status in ("paid", "under_review", "refund_pending", "refunded") else None,
+            qr_reject_reason=("Demo proof rejected for testing" if method == "qr" and payment_status == "rejected" else None),
+        )
+        created_payments += 1
+
+        if method == "qr":
+            if payment_status in ("paid", "refund_pending", "refunded"):
+                proof_status = "approved"
+            elif payment_status == "under_review":
+                proof_status = "submitted"
+            elif payment_status == "rejected":
+                proof_status = "rejected"
+            else:
+                proof_status = "awaiting_proof"
+            QRPaymentProof.objects.get_or_create(
+                order=order,
+                defaults={
+                    "status": proof_status,
+                    "rejection_reason": "Demo proof rejected for testing" if proof_status == "rejected" else "",
+                    "uploaded_at": now - timedelta(days=index % 10) if proof_status in ("approved", "submitted", "rejected") else None,
+                    "resolved_at": now - timedelta(days=index % 8) if proof_status in ("approved", "rejected") else None,
+                },
+            )
+
+        # Spread demo order dates across the previous 30 days so charts have
+        # a useful range. This only dates records created by this seed command.
+        created_at = now - timedelta(days=(index * 29 // DEMO_ORDER_COUNT), hours=index % 8)
+        Order.objects.filter(pk=order.pk).update(created_at=created_at)
+        Payment.objects.filter(pk=payment.pk).update(created_at=created_at)
+
+    # Returns must reference delivered orders, and Complaint.save() validates
+    # that its customer owns the linked order.
+    delivered_orders = list(
+        Order.objects.filter(store=store, order_number__startswith=DEMO_ORDER_PREFIX, status="delivered")
+        .select_related("customer").order_by("order_number")
+    )
+    return_count = 0
+    for index, order in enumerate(delivered_orders[:6], start=1):
+        status = ("pending", "approved", "rejected")[index % 3]
+        _, created = Return.objects.get_or_create(
+            order=order,
+            defaults={
+                "customer": order.customer,
+                "reason": [
+                    "Product size did not match expectations.",
+                    "Received item has a minor defect.",
+                    "Customer changed their mind.",
+                ][index % 3],
+                "status": status,
+                "resolved_at": now - timedelta(days=index) if status in ("approved", "rejected") else None,
+            },
+        )
+        return_count += int(created)
+        # An approved return enters the real refund workflow. Revenue reports
+        # exclude refund_pending/refunded payments by design.
+        if created and status == "approved":
+            payment = getattr(order, "payment", None)
+            if payment and payment.status == "paid":
+                payment.status = "refund_pending"
+                payment.refund_method = "manual" if payment.payment_method == "qr" else "automatic"
+                payment.save(update_fields=["status", "refund_method", "updated_at"])
+
+    complaint_count = 0
+    complaint_templates = [
+        ("delivery", "My order delivery is taking longer than expected.", "normal", "open"),
+        ("product", "I received the product and need help with its condition.", "urgent", "in_progress"),
+        ("payment", "Please confirm the payment status for my order.", "normal", "resolved"),
+        ("order", "I need an update about my order.", "normal", "closed"),
+    ]
+    demo_orders = list(
+        Order.objects.filter(store=store, order_number__startswith=DEMO_ORDER_PREFIX)
+        .select_related("customer").order_by("order_number")
+    )
+    for index, order in enumerate(demo_orders[:12], start=1):
+        kind, message, priority, status = complaint_templates[(index - 1) % len(complaint_templates)]
+        _, created = Complaint.objects.get_or_create(
+            customer=order.customer,
+            order=order,
+            message=message,
+            defaults={"type": kind, "priority": priority, "status": status},
+        )
+        complaint_count += int(created)
+
+    command.stdout.write(command.style.SUCCESS(
+        "Demo transactions ready: "
+        f"{len(customers)} customers, {created_orders} new orders, "
+        f"{created_items} order items, {created_payments} payments, "
+        f"{return_count} returns, {complaint_count} complaints."
+    ))
+    command.stdout.write(command.style.WARNING(
+        "Demo login password for newly-created seed customers: DemoCustomer@123 "
+        "(change/remove these accounts before production use)."
+    ))
+
+
 class Command(BaseCommand):
     help = 'Seeds categories and products (with images). Does not create users or customers.'
 
     def add_arguments(self, parser):
+        parser.add_argument(
+            '--transactions-only', action='store_true',
+            help='Skip the original category/product catalogue seed and add linked demo transactions only',
+        )
         parser.add_argument(
             '--clear',
             action='store_true',
@@ -192,6 +484,9 @@ class Command(BaseCommand):
 
     @transaction.atomic
     def handle(self, *args, **options):
+
+        if options['transactions_only'] and options['clear']:
+            raise CommandError('--clear cannot be combined with --transactions-only; existing catalogue data must be preserved.')
 
         if options['clear']:
             self.stdout.write(self.style.WARNING('Soft-deleting existing products and categories...'))
@@ -208,6 +503,10 @@ class Command(BaseCommand):
 
         if not User.objects.filter(role='admin').exists():
             self.stdout.write(self.style.ERROR('No admin user found!'))
+            return
+
+        if options['transactions_only']:
+            seed_transaction_records(self, store)
             return
 
         # ── Categories ────────────────────────────────────────────────────
@@ -279,12 +578,18 @@ class Command(BaseCommand):
                 if created:
                     new_count += 1
                 else:
-                    # UPDATE STOCK if product already exists
-                    prod.stock = random_stock
-                    prod.total_stock = random_stock
-                    prod.is_active = True
-                    prod.is_delete = False
-                    prod.save(update_fields=['stock', 'total_stock', 'is_active', 'is_delete'])
+                    # Preserve the store owner's existing inventory. The old
+                    # implementation randomized stock on every run, which
+                    # silently overwrote real stock counts.
+                    update_fields = []
+                    if not prod.is_active:
+                        prod.is_active = True
+                        update_fields.append('is_active')
+                    if prod.is_delete:
+                        prod.is_delete = False
+                        update_fields.append('is_delete')
+                    if update_fields:
+                        prod.save(update_fields=update_fields)
 
                 total += 1
 
