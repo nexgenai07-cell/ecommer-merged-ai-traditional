@@ -64,6 +64,7 @@ from rest_framework_simplejwt.authentication import JWTAuthentication
 from .guest_access import OrderLinkAuthentication, OrderLinkScope
 from apps.users.phone_validation import same_phone
 from .phone_utils import to_local_phone
+from .idempotency import attach_order, idempotent
 
 # FIX (Sep 2026 — Dashboard revenue not updating after status change):
 # DashboardView (apps/analytics/dashboard_views.py) caches its response
@@ -800,6 +801,7 @@ class CheckoutView(APIView):
 
         return discount, None
 
+    @idempotent
     def post(self, request):
         serializer = CheckoutSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -1360,6 +1362,8 @@ class CheckoutView(APIView):
             # NEW (Sep 2026 — order status history): first entry in this
             # order's timeline, timestamped to the exact moment checkout
             # succeeded.
+            attach_order(request, order)
+
             OrderStatusHistory.record(order, order.status, note="Order placed")
 
             # ============================================================

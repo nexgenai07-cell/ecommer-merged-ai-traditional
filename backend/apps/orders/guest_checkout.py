@@ -66,6 +66,8 @@ from .guest_access import (
 from .models import Address, Order, OrderAccessToken
 from .serializers import CheckoutSerializer
 
+from .idempotency import idempotent
+
 logger = logging.getLogger(__name__)
 
 HOUR = 3600
@@ -274,6 +276,7 @@ class GuestCheckoutView(APIView):
     # checkout into a 401.
     authentication_classes = []
 
+    @idempotent
     def post(self, request):
         ip = client_ip(request)
         if rate_limited("guest_checkout_ip", ip, 20, HOUR):

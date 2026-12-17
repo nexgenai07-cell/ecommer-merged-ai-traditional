@@ -700,3 +700,27 @@ class OrderAccessToken(models.Model):
 
     def __str__(self):
         return f"Access link for {self.order_id} (expires {self.expires_at:%Y-%m-%d})"
+
+
+class IdempotencyKey(models.Model):
+    """One checkout attempt per (scope, key), kept for 24 hours."""
+
+    scope = models.CharField(max_length=80)
+    key = models.CharField(max_length=64)
+    body_hash = models.CharField(max_length=64)
+    order = models.ForeignKey(
+        "orders.Order",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    response_status = models.PositiveSmallIntegerField(null=True, blank=True)
+    response_body = models.JSONField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        db_table = "checkout_idempotency_keys"
+        constraints = [
+            models.UniqueConstraint(fields=["scope", "key"], name="uniq_checkout_idem_scope_key")
+        ]
