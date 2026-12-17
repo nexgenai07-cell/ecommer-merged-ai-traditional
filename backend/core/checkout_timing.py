@@ -3,6 +3,7 @@
 and the slowest queries for the two checkout APIs. Changes no behaviour."""
 
 import logging
+import os
 import time
 
 from django.db import connection
@@ -40,8 +41,15 @@ class CheckoutTimingMiddleware:
             "CHECKOUT %s status=%s total=%.2fs db=%.2fs queries=%d other=%.2fs",
             request.path, response.status_code, total, db, len(queries), total - db,
         )
-        for duration, sql in sorted(queries, key=lambda q: q[0], reverse=True)[:5]:
-            logger.warning("  slow query %.3fs: %s", duration, sql[:200])
+        if os.getenv("CHECKOUT_SQL_LOG"):
+            # every query in order, to find the ones that can be removed
+            for number, (duration, sql) in enumerate(queries, 1):
+                where = sql.find(" WHERE ")
+                detail = sql[where:where + 90] if where > -1 else ""
+                logger.warning("  Q%02d %.3fs %s ...%s", number, duration, sql[:90], detail)
+        else:
+            for duration, sql in sorted(queries, key=lambda q: q[0], reverse=True)[:5]:
+                logger.warning("  slow query %.3fs: %s", duration, sql[:200])
 
         response["Server-Timing"] = f"total;dur={total * 1000:.0f}, db;dur={db * 1000:.0f}"
         return response

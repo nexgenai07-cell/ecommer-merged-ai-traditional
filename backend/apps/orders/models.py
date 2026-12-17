@@ -387,8 +387,21 @@ class OrderItem(models.Model):
     original_unit_price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     sale_name = models.CharField(max_length=120, blank=True, default="")
 
+    # Cost price per unit at the time of the order (snapshot, like `price`),
+    # so later purchase price changes don't alter old profit. Internal:
+    # never expose it in customer-facing serializers.
+    unit_cost = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+
     class Meta:
         db_table = "order_items"
+
+    def save(self, *args, **kwargs):
+        if self._state.adding and self.unit_cost is None:
+            cost = self.variant.purchase_price if self.variant else None
+            if cost is None and self.product:
+                cost = self.product.purchase_price
+            self.unit_cost = cost
+        super().save(*args, **kwargs)
 
 # Returns quantity and product name.
     def __str__(self):

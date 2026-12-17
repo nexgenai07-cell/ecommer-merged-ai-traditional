@@ -38,7 +38,6 @@ from apps.whatsapp.models import WhatsAppLog
 from apps.users.permissions import IsAdmin
 from core.pagination import StandardResultsPagination
 from core.date_range import get_date_range
-from .purchase_cost import bucket_start, purchased_stock_cost
 
 def parse_date_range(request):
     """
@@ -239,13 +238,15 @@ ITEM_REVENUE_EXPR = ExpressionWrapper(
 # A variant item costs its variant's purchase_price. Plain products, and
 # old variants with no cost entered yet, use the product's purchase_price.
 ITEM_UNIT_COST = Coalesce(
-    "variant__purchase_price", "product__purchase_price", output_field=MONEY_FIELD
+    "unit_cost", "variant__purchase_price", "product__purchase_price",
+    output_field=MONEY_FIELD
 )
 ITEM_COST_EXPR = ExpressionWrapper(
     ITEM_UNIT_COST * F("quantity"), output_field=MONEY_FIELD
 )
 ITEM_HAS_COST = (
-    Q(variant__purchase_price__isnull=False)
+    Q(unit_cost__isnull=False)
+    | Q(variant__purchase_price__isnull=False)
     | Q(product__purchase_price__isnull=False)
 )
 
@@ -312,55 +313,6 @@ def build_concept_metrics(row):
         "profit_margin_percent": profit_margin_percent,
         "items_missing_cost": row.get("items_missing_cost", 0) or 0,
     }
-
-
-def build_purchase_based_metrics(row, purchase_cost, units_purchased):
-    """
-    NEW (Dec 2026): same concepts as build_concept_metrics(), but Total Cost
-    is the cost of the stock BOUGHT (purchase_price x units purchased, see
-    purchase_cost.py) instead of the cost of the units sold.
-
-      Gross Profit = revenue of costed items - Total Cost
-      Markup %     = Gross Profit / Total Cost x 100
-      Margin %     = Gross Profit / revenue of costed items x 100
-      avg cost/unit = Total Cost / units purchased
-
-    The old sold-units cost is still returned as `cogs`, so nothing is lost.
-    """
-    metrics = build_concept_metrics(row)
-    costed_revenue = row.get("costed_revenue") or Decimal("0")
-    costed_units = row.get("costed_units") or 0
-    cost = purchase_cost or Decimal("0")
-
-    gross_profit = costed_revenue - cost
-    markup_percent = round(float(gross_profit / cost * 100), 2) if cost else None
-    margin_percent = (
-        round(float(gross_profit / costed_revenue * 100), 2)
-        if costed_revenue else None
-    )
-    avg_cost = round(cost / units_purchased, 2) if units_purchased else None
-    avg_costed_price = round(costed_revenue / costed_units, 2) if costed_units else None
-
-    metrics.update(
-        {
-            "cogs": metrics["total_cost"],  # cost of units SOLD (old "Total Cost")
-            "units_purchased": units_purchased,
-            "cost_basis": "purchased_stock",
-            "total_cost": cost,
-            "total_markup": gross_profit,
-            "gross_profit": gross_profit,
-            "markup_percent": markup_percent,
-            "profit_percent": markup_percent,
-            "profit_margin_percent": margin_percent,
-            "avg_cost_per_unit": avg_cost,
-            "markup_per_unit": (
-                round(avg_costed_price - avg_cost, 2)
-                if avg_cost is not None and avg_costed_price is not None
-                else None
-            ),
-        }
-    )
-    return metrics
 
 
 def annotate_order_concepts(qs):
@@ -685,10 +637,8 @@ class ProfitReportView(APIView):
     """
     GET /api/v1/analytics/profit/?start_date=&end_date=&period=daily|weekly|monthly|yearly&status=
 
-    UPDATED (Dec 2026): total_cost is now the cost of the stock BOUGHT
-    (purchase_price x units purchased - see purchase_cost.py), so it does not
-    drop when stock is sold. The old cost of units sold is returned as
-    `cogs`. gross_profit = revenue - total_cost.
+    total_cost is the cost of the units SOLD (COGS):
+    gross_profit = revenue - cost of what was sold.
 
     Full profit report — every concept in the profit table, for the
     whole date range (`summary`) and per period (`data`):
@@ -697,12 +647,8 @@ class ProfitReportView(APIView):
       gross_profit, markup_percent, profit_percent, profit_margin_percent
     (formulas: see concept_aggregates() / build_concept_metrics()).
 
-    Built from actual OrderItem rows, so an order keeps the selling
-    price it was placed at even if Product.price changes later. Cost is
-    the variant's (or product's) CURRENT purchase_price (OrderItem has no cost
-    snapshot) — if cost changes over time and exact history matters,
-    purchase_price would need copying onto OrderItem at checkout, the
-    way `price` already is. Known limitation, not fixed here.
+    Built from actual OrderItem rows, so an order keeps the selling price
+    (`price`) and cost (`unit_cost`) it was placed at.
 
     Also returns `discounts_given` and `shipping_collected` (summary
     only) — money that is part of what customers paid (Order.total_amount
@@ -722,9 +668,6 @@ class ProfitReportView(APIView):
         items_qs = OrderItem.objects.filter(order__in=orders_qs)
 
         totals = items_qs.aggregate(**concept_aggregates(include_orders=True))
-        # NEW (Dec 2026): Total Cost = cost of the stock BOUGHT in this date
-        # range (purchase_price x units purchased), not of the units sold.
-        purchases = purchased_stock_cost(start_date, end_date, period)
         order_money = orders_qs.aggregate(
             discounts_given=Coalesce(
                 Sum("discount_amount"), Value(0), output_field=MONEY_FIELD
@@ -751,9 +694,7 @@ class ProfitReportView(APIView):
 
         summary = {
             "total_orders": totals["total_orders"],
-            **build_purchase_based_metrics(
-                totals, purchases["total_cost"], purchases["units"]
-            ),
+            **build_concept_metrics(totals),
             **order_money,
             **sale_money,
         }
@@ -767,18 +708,9 @@ class ProfitReportView(APIView):
             .order_by("bucket")
         )
 
-        # Sales rows by bucket date, then add the periods that only had
-        # purchases (stock bought but nothing sold yet) so the chart shows
-        # the cost in the period it was spent.
-        sales_by_bucket = {}
+        data = []
         for row in rows:
             bucket = row["bucket"]
-            sales_by_bucket[bucket.date() if hasattr(bucket, "date") else bucket] = row
-
-        data = []
-        for bucket in sorted(set(sales_by_bucket) | set(purchases["by_bucket"])):
-            row = sales_by_bucket.get(bucket, {})
-            bought = purchases["by_bucket"].get(bucket, {"cost": Decimal("0.00"), "units": 0})
 
             # Same bucket-label format as SalesReportView.
             if period == "yearly":
@@ -788,10 +720,10 @@ class ProfitReportView(APIView):
             else:
                 bucket_label = bucket.strftime("%Y-%m-%d")
 
-            metrics = build_purchase_based_metrics(row, bought["cost"], bought["units"])
+            metrics = build_concept_metrics(row)
             data.append({
                 "date": bucket_label,
-                "total_orders": row.get("total_orders", 0),
+                "total_orders": row["total_orders"],
                 # legacy key names kept from the first version of this endpoint
                 "revenue": metrics["total_revenue"],
                 "cost": metrics["total_cost"],
