@@ -33,3 +33,6 @@ STORAGES = {
         "BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage",
     },
 }
+
+DEBUG = False
+DATABASES["default"]["CONN_MAX_AGE"] = 0
