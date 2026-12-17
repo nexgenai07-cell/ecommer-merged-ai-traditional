@@ -33,6 +33,7 @@ from django.db import transaction
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 
+from core import background
 from apps.notifications.live_events import push, user_group, admin_store_group
 from .models import Customer, Order, Payment
 from .customer_contact import resolve_customer_name, resolve_customer_phone
@@ -65,7 +66,7 @@ def _refresh_dashboard(store_id):
     # Cache DB commit ke BAAD delete hota hai. Pehle delete karte to commit se
     # pehle aayi koi dashboard request purana data dobara 5 minute ke liye
     # cache kar deti.
-    transaction.on_commit(_invalidate_dashboard_cache)
+    transaction.on_commit(lambda: background.run(_invalidate_dashboard_cache))
     push(admin_store_group(store_id), "dashboard_update", {"store_id": store_id})
 
 

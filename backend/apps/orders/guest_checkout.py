@@ -36,7 +36,6 @@
 # new order while an earlier one still waits for its payment proof.
 
 import logging
-import threading
 
 from django.conf import settings
 from django.contrib.auth.tokens import default_token_generator
@@ -51,6 +50,7 @@ from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from core import background
 from apps.cart.models import Cart, CartItem
 from apps.notifications import email_templates as tpl
 from apps.users.models import User
@@ -111,13 +111,7 @@ def _too_many():
 
 
 def _run_in_background(fn, *args):
-    def runner():
-        try:
-            fn(*args)
-        except Exception:
-            logger.exception("guest email failed")
-
-    threading.Thread(target=runner, daemon=True).start()
+    background.run(fn, *args, retry=True)
 
 
 # ----------------------------------------------------------------------
@@ -474,24 +468,28 @@ class GuestCheckoutView(APIView):
             order_number=response.data["order_number"]
         )
 
-        # The delivery address goes into the (new) account's address book,
-        # as the default, so it is there after the customer sets a password.
-        try:
-            Address.objects.get_or_create(
-                customer=order.customer,
-                shipping_address=order.shipping_address,
-                city=order.city,
-                defaults={
-                    "label": "Home",
-                    "postal_code": order.postal_code or None,
-                    "phone": phone,
-                    "is_default": not Address.objects.filter(
-                        customer=order.customer, is_default=True
-                    ).exists(),
-                },
-            )
-        except Exception:
-            logger.exception("guest checkout: could not save address (order %s)", order.order_number)
+        # after the response: not needed until the customer sets a password
+        def save_address():
+            # The delivery address goes into the (new) account's address book,
+            # as the default, so it is there after the customer sets a password.
+            try:
+                Address.objects.get_or_create(
+                    customer=order.customer,
+                    shipping_address=order.shipping_address,
+                    city=order.city,
+                    defaults={
+                        "label": "Home",
+                        "postal_code": order.postal_code or None,
+                        "phone": phone,
+                        "is_default": not Address.objects.filter(
+                            customer=order.customer, is_default=True
+                        ).exists(),
+                    },
+                )
+            except Exception:
+                logger.exception("guest checkout: could not save address (order %s)", order.order_number)
+
+        background.run(save_address)
 
         if guest_cart is not None:
             try:

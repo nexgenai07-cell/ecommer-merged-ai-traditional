@@ -26,6 +26,7 @@ from rest_framework import status, permissions, generics
 from rest_framework.views import APIView
 from rest_framework.response import Response
 
+from core import background
 from core.pagination import StandardResultsPagination
 from core.date_range import filter_by_date_range
 from apps.notifications.utils import (
@@ -1475,49 +1476,55 @@ class CheckoutView(APIView):
         # create_notification()'s Store.objects.first() fallback (which
         # could pick the wrong store, or be None and crash).
 
-        try:
-            create_notification(
-                user=request.user,
-                title="Order placed",
-                message=(
-                    f"Your order {order.order_number} has been placed "
-                    "and is awaiting payment."
-                ),
-                notification_type="order",
-                reference_type="order",
-                reference_id=order.order_number,
-                store=order.store,
-            )
-        except Exception:
-            logger.exception(
-                "CheckoutView: create_notification failed for order %s",
-                order.order_number,
-            )
+        # Notifications and e-mail run after the response (see core/background.py)
+        customer_user = request.user
 
-        # NEW (Notification Triggers Addendum, Item 12): "New order
-        # placed" — every admin of the store must also be notified,
-        # separately from the customer notification above.
-        # UPDATED (v4.0): store.owner removed — routed to all of the
-        # store's admins via notify_store_admins() instead. Same
-        # non-critical-side-effect handling: never allowed to break the
-        # checkout response.
-        try:
-            notify_store_admins(
-                order.store,
-                title="New order received",
-                message=(
-                    f"Order {order.order_number} has been placed and is "
-                    "awaiting processing."
-                ),
-                notification_type="order",
-                reference_type="order",
-                reference_id=order.order_number,
-            )
-        except Exception:
-            logger.exception(
-                "CheckoutView: admin create_notification failed for order %s",
-                order.order_number,
-            )
+        def send_notifications():
+            try:
+                create_notification(
+                    user=customer_user,
+                    title="Order placed",
+                    message=(
+                        f"Your order {order.order_number} has been placed "
+                        "and is awaiting payment."
+                    ),
+                    notification_type="order",
+                    reference_type="order",
+                    reference_id=order.order_number,
+                    store=order.store,
+                )
+            except Exception:
+                logger.exception(
+                    "CheckoutView: create_notification failed for order %s",
+                    order.order_number,
+                )
+
+            # NEW (Notification Triggers Addendum, Item 12): "New order
+            # placed" — every admin of the store must also be notified,
+            # separately from the customer notification above.
+            # UPDATED (v4.0): store.owner removed — routed to all of the
+            # store's admins via notify_store_admins() instead. Same
+            # non-critical-side-effect handling: never allowed to break the
+            # checkout response.
+            try:
+                notify_store_admins(
+                    order.store,
+                    title="New order received",
+                    message=(
+                        f"Order {order.order_number} has been placed and is "
+                        "awaiting processing."
+                    ),
+                    notification_type="order",
+                    reference_type="order",
+                    reference_id=order.order_number,
+                )
+            except Exception:
+                logger.exception(
+                    "CheckoutView: admin create_notification failed for order %s",
+                    order.order_number,
+                )
+
+        background.run(send_notifications)
 
         # ================================================================
         # EMAIL
@@ -1553,11 +1560,7 @@ class CheckoutView(APIView):
         # GuestCheckoutView sends order details + secure link + Set
         # Password link together, so this plain confirmation is skipped.
         if not getattr(request, "_guest_checkout", False):
-            threading.Thread(
-                target=send_order_confirmation_email,
-                args=(order,),
-                daemon=True,
-            ).start()
+            background.run(send_order_confirmation_email, order, retry=True)
 
         # ================================================================
         # RESPONSE
