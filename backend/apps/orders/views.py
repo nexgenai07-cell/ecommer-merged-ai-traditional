@@ -48,6 +48,7 @@ from .serializers import (
     SaveAddressSerializer,
     AdminOrderStatusSerializer,
     order_can_track,
+    ADMIN_CANCEL_BLOCKED_STATUSES,
 )
 
 from apps.cart.models import Cart
@@ -2148,6 +2149,20 @@ class AdminOrderStatusUpdateView(APIView):
                     "error": (
                         "This order has already been delivered — its "
                         "status is final and cannot be changed."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # NEW (Dec 2026): once an order is out for delivery the admin can
+        # no longer cancel it (delivered is already final above). The
+        # bulk status endpoint calls this view, so it is covered too.
+        if new_status == "cancelled" and old_status in ADMIN_CANCEL_BLOCKED_STATUSES:
+            return Response(
+                {
+                    "error": (
+                        "This order is already out for delivery and can "
+                        "no longer be cancelled."
                     )
                 },
                 status=status.HTTP_400_BAD_REQUEST,

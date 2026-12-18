@@ -44,6 +44,47 @@ def order_can_cancel(order):
     return order.status in CUSTOMER_CANCELLABLE_STATUSES
 
 
+# NEW (Dec 2026): admin can no longer cancel once the parcel is on its way.
+# "delivered" is already final (see AdminOrderStatusUpdateView); the
+# refund/cancelled states are handled by their own flows.
+ADMIN_CANCEL_BLOCKED_STATUSES = ("out_for_delivery", "delivered")
+
+_ADMIN_FORWARD_SEQUENCE = [
+    "pending_payment", "confirmed", "shipped", "out_for_delivery", "delivered",
+]
+_ADMIN_FINAL_STATUSES = ("cancelled", "delivered", "refund_pending", "refunded")
+
+
+def admin_allowed_next_statuses(order):
+    """
+    Statuses the admin may move this order to right now. The frontend
+    builds the "Update Order Status" dropdown from this list, so e.g.
+    "cancelled" disappears once the order is out for delivery.
+    Mirrors the checks in AdminOrderStatusUpdateView.
+    """
+    if order.status in _ADMIN_FINAL_STATUSES:
+        return []
+    payment = getattr(order, "payment", None)
+    if payment and payment.status == "refunded":
+        return []
+
+    paid = bool(payment and payment.status == "paid")
+    if order.status in _ADMIN_FORWARD_SEQUENCE:
+        start = _ADMIN_FORWARD_SEQUENCE.index(order.status) + 1
+    else:
+        start = 0
+    allowed = []
+    for st in _ADMIN_FORWARD_SEQUENCE[start:]:
+        if st == "pending_payment" and paid:
+            continue
+        if st != "pending_payment" and not paid:
+            continue
+        allowed.append(st)
+    if order.status not in ADMIN_CANCEL_BLOCKED_STATUSES:
+        allowed.append("cancelled")
+    return allowed
+
+
 def order_can_track(order):
     return order.status != "cancelled"
 
@@ -538,6 +579,11 @@ class OrderDetailSerializer(serializers.ModelSerializer):
     can_cancel = serializers.SerializerMethodField()
     can_track = serializers.SerializerMethodField()
 
+    # NEW (Dec 2026): admin status dropdown options (no "cancelled" once
+    # out for delivery) + a simple flag for the Cancel option.
+    allowed_next_statuses = serializers.SerializerMethodField()
+    can_admin_cancel = serializers.SerializerMethodField()
+
     # NEW (Bug fix, Sep 2026): same "already returned" flag as
     # OrderListSerializer, so the order detail page also stops offering
     # "Return" once a return exists for this order.
@@ -583,6 +629,8 @@ class OrderDetailSerializer(serializers.ModelSerializer):
             "can_cancel",
             "can_track",
             "can_return",
+            "allowed_next_statuses",
+            "can_admin_cancel",
             "expected_delivery",
             "estimated_delivery_from",
             "estimated_delivery_to",
@@ -591,6 +639,12 @@ class OrderDetailSerializer(serializers.ModelSerializer):
 
     def get_can_cancel(self, obj):
         return order_can_cancel(obj)
+
+    def get_allowed_next_statuses(self, obj):
+        return admin_allowed_next_statuses(obj)
+
+    def get_can_admin_cancel(self, obj):
+        return "cancelled" in admin_allowed_next_statuses(obj)
 
     def get_expected_delivery(self, obj):
         estimate = SHIPPING_DELIVERY_ESTIMATES.get(obj.shipping_method)
