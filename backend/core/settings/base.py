@@ -500,3 +500,5 @@ GROQ_API_KEY = os.getenv('GROQ_API_KEY')
 NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "")
 PORT = os.environ.get('PORT', '8000')
 INTERNAL_API_URL = os.getenv('INTERNAL_API_URL', f'http://127.0.0.1:{PORT}')
+
+FRONTEND_ORDERS_PATH = "https://ecommerce-frontend-aevh.vercel.app/account/orders"
