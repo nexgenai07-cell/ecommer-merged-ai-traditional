@@ -19,7 +19,7 @@ from apps.ai.audit import log_manual_admin_action as log_admin_action
 from apps.users.permissions import IsAdmin
 
 from .models import Order
-from .refunds import complete_refund
+from .refunds import complete_refund, refund_amount_for
 from .serializers import OrderDetailSerializer
 
 
@@ -39,7 +39,7 @@ class AdminPendingRefundsView(APIView):
                 {
                     "order_number": o.order_number,
                     "order_status": o.status,
-                    "amount": o.payment.amount,
+                    "amount": refund_amount_for(o),
                     "payment_method": o.payment.payment_method,
                     # the proof the customer uploaded: shows the number and
                     # account title the money came from

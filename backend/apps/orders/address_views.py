@@ -7,6 +7,7 @@ from rest_framework.response import Response
 from .models import Address
 from .address_serializers import AddressSerializer, AddressWriteSerializer
 from .views import get_or_create_customer
+from .address_sync import sync_open_orders_address
 from apps.stores.models import Store
 from apps.users.permissions import IsCustomer
 
@@ -36,6 +37,7 @@ def _first_error_message(errors):
         "label",
         "shipping_address",
         "city",
+        "province",
         "postal_code",
         "phone",
         "non_field_errors",
@@ -107,6 +109,8 @@ class AddressDetailView(generics.UpdateAPIView, generics.DestroyAPIView):
     def update(self, request, *args, **kwargs):
         partial = kwargs.pop("partial", False)
         instance = self.get_object()
+        # NEW (Bug 12): remember what the address looked like before the edit.
+        old_address, old_city, old_phone = instance.shipping_address, instance.city, instance.phone
         serializer = self.get_serializer(instance, data=request.data, partial=partial)
         if not serializer.is_valid():
             return Response(
@@ -114,7 +118,15 @@ class AddressDetailView(generics.UpdateAPIView, generics.DestroyAPIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
         self.perform_update(serializer)
-        return Response(AddressSerializer(serializer.instance).data)
+        saved = serializer.instance
+        sync_open_orders_address(
+            saved.customer,
+            old_address, old_city,
+            saved.shipping_address, saved.city,
+            new_postal_code=saved.postal_code,
+            old_phone=old_phone, new_phone=saved.phone,
+        )
+        return Response(AddressSerializer(saved).data)
 
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()

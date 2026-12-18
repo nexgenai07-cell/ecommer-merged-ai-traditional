@@ -16,6 +16,7 @@ from .services import (
 )
 from .models import Product, ProductImage, ProductHistory, ProductVariant, StockMovement
 from .card_stats import annotate_card_stats
+from .image_validation import get_product_image_error
 from .recommendations import get_recommended_products
 from .pricing import PriceBook
 from .serializers import (
@@ -243,6 +244,15 @@ class ProductViewSet(viewsets.ModelViewSet):
             image, error = self._remote_image_from_request(request)
             if error:
                 return error
+
+        # FIX (Bug 14): too big / wrong type -> clear 400 BEFORE the product
+        # is saved (no half-created product, no Cloudinary 500).
+        image_error = get_product_image_error(image)
+        if image_error:
+            return Response(
+                {"error": image_error, "image": [image_error]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         variants = []
         with transaction.atomic():
@@ -1005,6 +1015,14 @@ class ProductViewSet(viewsets.ModelViewSet):
         if not image_file:
             return Response({'error': 'No image file or image_url provided.'}, status=status.HTTP_400_BAD_REQUEST)
 
+        # FIX (Bug 14): clear 400 instead of a server error for a file over 5 MB.
+        image_error = get_product_image_error(image_file)
+        if image_error:
+            return Response(
+                {'error': image_error, 'image': [image_error]},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         color, error = self._resolve_image_color(product, request.data.get('color'))
         if error:
             return error
@@ -1013,12 +1031,22 @@ class ProductViewSet(viewsets.ModelViewSet):
         # their own group) becomes that group's primary automatically.
         is_first_image = not product.images.filter(color=color).exists()
 
-        product_image = ProductImage.objects.create(
-            product=product,
-            image=image_file,
-            color=color,
-            is_primary=is_first_image,
-        )
+        try:
+            product_image = ProductImage.objects.create(
+                product=product,
+                image=image_file,
+                color=color,
+                is_primary=is_first_image,
+            )
+        except Exception:
+            # Storage (Cloudinary) refused / was unreachable: say so clearly
+            # instead of a bare 500.
+            import logging
+            logging.getLogger(__name__).exception("product image upload failed (product %s)", product.id)
+            return Response(
+                {'error': 'The image could not be uploaded. Please try again, or use a different image.'},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
 
         return Response(
             ProductImageSerializer(product_image, context={'request': request}).data,

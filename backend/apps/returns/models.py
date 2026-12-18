@@ -56,6 +56,16 @@ class Return(models.Model):
         help_text="Time the return was approved or rejected.",
     )
 
+    # NEW (Bug 6): how much money goes back to the customer for THIS return
+    # (the returned items only; the whole payment when everything is
+    # returned). Null on old returns -> the full payment amount is used.
+    refund_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -71,6 +81,12 @@ class Return(models.Model):
     # return API response (see ReturnSerializer) so the frontend knows
     # whether to show the "Update Status" button and which options to
     # offer.
+    # NEW (Bug 6): {order_item_id: quantity} of the items in this return.
+    # Empty dict = an old return made before item selection existed, which
+    # always meant "the whole order".
+    def returned_quantities(self):
+        return {ri.order_item_id: ri.quantity for ri in self.items.all()}
+
     @property
     def can_update_status(self):
         return self.status == self.PENDING_STATUS
@@ -114,6 +130,29 @@ class Return(models.Model):
             self.resolved_at = timezone.now()
 
         super().save(*args, **kwargs)
+
+
+class ReturnItem(models.Model):
+    """NEW (Bug 6): one order item (and how many units of it) in a return."""
+
+    return_request = models.ForeignKey(
+        Return,
+        on_delete=models.CASCADE,
+        related_name="items",
+    )
+    order_item = models.ForeignKey(
+        "orders.OrderItem",
+        on_delete=models.CASCADE,
+        related_name="return_items",
+    )
+    quantity = models.PositiveIntegerField()
+
+    class Meta:
+        db_table = "return_items"
+        unique_together = [("return_request", "order_item")]
+
+    def __str__(self):
+        return f"{self.quantity} x {self.order_item.product_name} (return {self.return_request_id})"
 
 
 class Complaint(models.Model):

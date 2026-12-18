@@ -5,6 +5,7 @@ import re
 from rest_framework import serializers
 from .models import Address
 from .phone_utils import PHONE_ERROR, is_valid_local_phone, to_local_phone
+from .locations import check_city_province
 
 # Reused as-is from serializers.py (checkout) so address-book validation
 # matches checkout validation exactly.
@@ -33,6 +34,13 @@ class AddressSerializer(serializers.ModelSerializer):
 # POST /api/v1/addresses/ (create) and PUT /api/v1/addresses/{id}/ (edit) —
 # same fields for both, per the spec ("Same fields as create.").
 class AddressWriteSerializer(serializers.ModelSerializer):
+    # NEW (Bug 9): the province dropdown value. Not stored (the Address
+    # model has no province column) - it is only used to check that the
+    # city really is in the selected province, same as checkout does.
+    province = serializers.CharField(
+        write_only=True, required=False, allow_blank=True, max_length=50
+    )
+
     class Meta:
         model = Address
         fields = [
@@ -49,6 +57,24 @@ class AddressWriteSerializer(serializers.ModelSerializer):
             "phone": {"required": False, "allow_blank": True},
             "is_default": {"required": False, "default": False},
         }
+
+    def validate(self, attrs):
+        province = (attrs.pop("province", "") or "").strip()
+        city_sent = "city" in attrs
+        city = (attrs.get("city") if city_sent else getattr(self.instance, "city", "")) or ""
+        city = city.strip()
+
+        # Nothing to compare when no city is being set and no province sent.
+        if not city or not (city_sent or province):
+            return attrs
+
+        if not province:
+            raise serializers.ValidationError({"province": "Please select your province."})
+
+        _canonical, error = check_city_province(city, province)
+        if error:
+            raise serializers.ValidationError({"province": error})
+        return attrs
 
     def validate_label(self, value):
         value = value.strip()

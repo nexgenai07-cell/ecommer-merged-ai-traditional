@@ -163,6 +163,12 @@ class Order(models.Model):
         ("out_for_delivery", "Out for Delivery"),
         ("delivered", "Delivered"),
         ("cancelled", "Cancelled"),
+        # NEW (Bug 8): after a RETURN is approved the order moves to
+        # "refund_pending" (money still to be sent back) and, once the admin
+        # enters the refund Transaction ID, to "refunded". Cancelled orders
+        # keep using "cancelled". Admins cannot set these by hand.
+        ("refund_pending", "Refund Pending"),
+        ("refunded", "Refunded"),
     ]
 
     # NEW (Sep 2026 — Total Spent / Revenue consistency fix): single

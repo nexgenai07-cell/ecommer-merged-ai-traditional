@@ -39,10 +39,42 @@ logger = logging.getLogger(__name__)
 
 
 # Tells open storefronts to reload the sale section and prices.
-def broadcast_sale(sale):
+#
+# UPDATED (Bug 13): the event now says WHAT happened (action / active / dates
+# / product_ids), every product in the sale also gets a product_detail_update
+# so open product pages and lists re-read their price, and customers who have
+# one of those products in their cart get cart_price_update.
+MAX_SALE_PRODUCT_PUSH = 200
+
+
+def broadcast_sale(sale, action="updated"):
     def send():
         try:
-            push(PUBLIC_GROUP, "sale_update", {"sale_id": sale.id, "store_id": sale.store_id})
+            from .signals import broadcast_product_detail, notify_carts_price_changed
+
+            product_ids = []
+            if sale.scope == "products":
+                product_ids = list(
+                    sale.items.values_list("product_id", flat=True)[:MAX_SALE_PRODUCT_PUSH]
+                )
+            push(
+                PUBLIC_GROUP,
+                "sale_update",
+                {
+                    "sale_id": sale.id,
+                    "store_id": sale.store_id,
+                    "action": action,
+                    "scope": sale.scope,
+                    "is_active": bool(sale.is_active and not sale.is_delete),
+                    "starts_at": sale.starts_at.isoformat() if sale.starts_at else None,
+                    "ends_at": sale.ends_at.isoformat() if sale.ends_at else None,
+                    "product_ids": product_ids,
+                },
+            )
+            for product_id in product_ids:
+                broadcast_product_detail(product_id, sale.store_id)
+            if product_ids:
+                notify_carts_price_changed(product_ids, "sale_changed")
         except Exception:
             logger.exception("sale live push failed for sale %s", sale.id)
 
@@ -78,6 +110,8 @@ class SaleViewSet(viewsets.ModelViewSet):
         return qs
 
     def _log(self, sale, action_name):
+        # create_sale / update_sale / delete_sale -> created / updated / deleted
+        live_action = {"create_sale": "created", "delete_sale": "deleted"}.get(action_name, "updated")
         log_admin_action(
             store=sale.store,
             user=self.request.user,
@@ -96,7 +130,7 @@ class SaleViewSet(viewsets.ModelViewSet):
             },
             request=self.request,
         )
-        broadcast_sale(sale)
+        broadcast_sale(sale, live_action)
 
     def perform_create(self, serializer):
         self._log(serializer.save(), "create_sale")

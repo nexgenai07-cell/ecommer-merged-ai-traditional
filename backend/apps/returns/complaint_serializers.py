@@ -25,6 +25,9 @@ class ComplaintSerializer(serializers.ModelSerializer):
 
     attachment = serializers.SerializerMethodField()
 
+    # NEW (Bug 7): false once the complaint is closed (chat is read-only).
+    chat_enabled = serializers.SerializerMethodField()
+
     class Meta:
         model = Complaint
         fields = [
@@ -40,6 +43,7 @@ class ComplaintSerializer(serializers.ModelSerializer):
             "attachment",
             "response",
             "resolved_by_name",
+            "chat_enabled",
             "created_at",
         ]
 
@@ -49,6 +53,9 @@ class ComplaintSerializer(serializers.ModelSerializer):
             "response",
             "created_at",
         ]
+
+    def get_chat_enabled(self, obj):
+        return obj.status != "closed"
 
     def get_attachment(self, obj):
         if not obj.attachment:

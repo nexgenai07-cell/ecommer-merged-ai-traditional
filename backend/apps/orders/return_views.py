@@ -1,7 +1,9 @@
 # PATH: apps/orders/return_views.py
 
 import re
+from decimal import Decimal
 from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from datetime import timedelta
@@ -9,7 +11,7 @@ from rest_framework import status, permissions, generics
 from rest_framework.views import APIView
 from rest_framework.response import Response
 
-from apps.returns.models import Return
+from apps.returns.models import Return, ReturnItem
 from apps.returns.serializers import (
     ReturnSerializer,
     CreateReturnSerializer,
@@ -160,12 +162,66 @@ class CreateReturnView(APIView):
         serializer = CreateReturnSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
-        return_request = Return.objects.create(
-            order=order,
-            customer=order.customer,
-            reason=serializer.validated_data["reason"],
-            status="pending",
-        )
+        # NEW (Bug 6): the customer can pick individual items (and how many
+        # units of each). No "items" = the whole order, exactly as before.
+        order_items = {i.id: i for i in order.items.all()}
+        requested = serializer.validated_data.get("items")
+
+        if requested:
+            lines = []
+            for entry in requested:
+                item = order_items.get(entry["order_item_id"])
+                if item is None:
+                    return Response(
+                        {"error": f"Item {entry['order_item_id']} is not part of this order."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                qty = entry.get("quantity") or item.quantity
+                if qty > item.quantity:
+                    return Response(
+                        {
+                            "error": (
+                                f"You can return at most {item.quantity} of "
+                                f"'{item.product_name}'."
+                            )
+                        },
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                lines.append((item, qty))
+        else:
+            lines = [(item, item.quantity) for item in order_items.values()]
+
+        everything_returned = all(
+            qty == item.quantity for item, qty in lines
+        ) and len(lines) == len(order_items)
+
+        if everything_returned and hasattr(order, "payment"):
+            refund_amount = order.payment.amount  # whole payment, shipping included
+        else:
+            refund_amount = sum(
+                (item.price * qty for item, qty in lines), Decimal("0.00")
+            )
+            if hasattr(order, "payment"):
+                refund_amount = min(refund_amount, order.payment.amount)
+
+        with transaction.atomic():
+            return_request = Return.objects.create(
+                order=order,
+                customer=order.customer,
+                reason=serializer.validated_data["reason"],
+                status="pending",
+                refund_amount=refund_amount,
+            )
+            ReturnItem.objects.bulk_create(
+                [
+                    ReturnItem(
+                        return_request=return_request,
+                        order_item=item,
+                        quantity=qty,
+                    )
+                    for item, qty in lines
+                ]
+            )
 
         # NEW (Notification Triggers Addendum, Item 15): "New return
         # request" — every admin of the store must be notified.
@@ -222,7 +278,9 @@ class ReturnListView(generics.ListAPIView):
         else:
             qs = Return.objects.filter(customer__user=self.request.user)
 
-        qs = qs.select_related("order", "customer")
+        qs = qs.select_related("order", "customer").prefetch_related(
+            "items__order_item", "order__items"
+        )
 
         params = self.request.query_params
 
@@ -372,7 +430,13 @@ class AdminReturnStatusUpdateView(APIView):
             # inventory the moment the return is approved — see
             # restock_returned_order() in views.py for why this is safe
             # to call exactly once here and nowhere else.
-            restock_returned_order(return_request.order, user=request.user)
+            # UPDATED (Bug 6): only the items that were actually returned
+            # go back into stock (an old return with no item rows = all).
+            restock_returned_order(
+                return_request.order,
+                user=request.user,
+                only_quantities=return_request.returned_quantities() or None,
+            )
 
             # NEW (Bug fix, Sep 2026 — returned orders still counted as
             # revenue): a return approval never touched Payment at all
@@ -392,7 +456,12 @@ class AdminReturnStatusUpdateView(APIView):
             order = return_request.order
             # UPDATED (Dec 2026 - refund flow): "refund_pending" until the
             # admin enters the Transaction ID of the money sent back.
-            if hasattr(order, "payment") and start_refund(order, "return approved"):
+            # UPDATED (Bug 8): start_refund(mark_order=True) also moves the
+            # ORDER to "refund_pending" (it used to stay "delivered");
+            # complete_refund() later moves it to "refunded".
+            if hasattr(order, "payment") and start_refund(
+                order, "return approved", mark_order=True
+            ):
                 notify_refund_started(
                     order, return_request.customer.user, "your returned order"
                 )

@@ -14,6 +14,8 @@
 #   notify_expired_discounts        daily  00:15  (settings.TIME_ZONE)
 #   send_sales_report               daily  08:00  (settings.TIME_ZONE)
 #   cleanup_old_data                weekly Sun 03:00 (settings.TIME_ZONE)
+#   broadcast_sale_changes          every minute (a sale just started / ended
+#                                   -> live "sale_update" to open storefronts)
 #
 # Every job goes through _run(): same two safety fixes as the existing
 # scheduler (see its docstring) — a background thread never gets
@@ -40,6 +42,8 @@ _JOBS = [
     ("notify_expired_discounts", "notify_expired_discounts", 23 * 3600),
     ("send_sales_report", "send_sales_report", 23 * 3600),
     ("cleanup_old_data", "cleanup_old_data", 6 * 24 * 3600),
+    # NEW: runs every minute, so its lock must expire before the next tick.
+    ("broadcast_sale_changes", "broadcast_sale_changes", 50),
 ]
 
 
@@ -90,6 +94,7 @@ def start():
     add(*jobs_by_id["notify_expired_discounts"], trigger=CronTrigger(hour=0, minute=15))
     add(*jobs_by_id["send_sales_report"], trigger=CronTrigger(hour=8, minute=0))
     add(*jobs_by_id["cleanup_old_data"], trigger=CronTrigger(day_of_week="sun", hour=3, minute=0))
+    add(*jobs_by_id["broadcast_sale_changes"], trigger=CronTrigger(minute="*"))
 
     scheduler.start()
     _scheduler_started = True

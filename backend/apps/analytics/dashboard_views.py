@@ -438,6 +438,8 @@ class DashboardView(APIView):
         # "pending" — that value never matches any real order, so this
         # count was always wrong (usually 0). Corrected to the real value.
         pending_orders = Order.objects.filter(status='pending_payment').count()
+        # NEW (Bug 5): cancelled orders card.
+        cancelled_orders = Order.objects.filter(status='cancelled').count()
 
         # FIX (B45): removed the dead first computation of
         # low_stock_products (it was calculated once with .count(), then
@@ -468,6 +470,7 @@ class DashboardView(APIView):
          'revenue_growth': growth_pct(this_period_revenue, prev_period_revenue),
          'orders_growth': growth_pct(this_period_orders, prev_period_orders),
          'pending_orders': pending_orders,
+         'cancelled_orders': cancelled_orders,
          'low_stock_products': low_stock_products,
          'today_revenue': today_revenue,
          'today_orders': today_orders,
@@ -752,10 +755,19 @@ class OrdersAnalyticsView(APIView):
 
         breakdown = qs.values('status').annotate(count=Count('id')).order_by('status')
 
+        # NEW (Bug 5): one count per status, ZERO-FILLED, so the admin Orders
+        # page can draw a card for every status - including Cancelled - even
+        # when a status has no orders yet (by_status above simply leaves
+        # those out). `cancelled` is also given as its own top-level key.
+        counts = {code: 0 for code, _label in Order.STATUS_CHOICES}
+        for row in breakdown:
+            counts[row['status']] = row['count']
 
         return Response({
             'total': qs.count(),
             'by_status': list(breakdown),
+            'counts': counts,
+            'cancelled': counts.get('cancelled', 0),
         })
 
 

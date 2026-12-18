@@ -49,7 +49,10 @@ FONT = "-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
 # Where the buttons in emails lead. Both default to the store home page; if
 # your frontend has dedicated pages, set the path here (e.g. "/cart").
 CART_PATH = ""
-ORDERS_PATH = ""
+# FIX (Bug 4): "View My Orders" used to point at "" (= home page). It now points
+# to the Orders page. Override with FRONTEND_ORDERS_PATH in settings/.env if
+# your frontend route is different (e.g. "/my-orders" or "/account/orders").
+ORDERS_PATH = getattr(settings, "FRONTEND_ORDERS_PATH", "/orders") or "/orders"
 
 
 # ---------------------------------------------------------------------------
@@ -376,7 +379,7 @@ def order_confirmation_html(order, customer, plain_text=""):
             + f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:8px 0 0 0;">{totals}</table>'
             + section_title("Delivering to")
             + f'<p style="margin:0 0 24px 0;font-family:{FONT};font-size:14px;line-height:1.7;color:{TEXT};">{address_html}</p>'
-            + button("Continue Shopping", store_url(ORDERS_PATH))
+            + button("Continue Shopping", store_url())
         )
         return render_email(
             f"Order Confirmed #{order.order_number}",
@@ -390,16 +393,24 @@ def order_confirmation_html(order, customer, plain_text=""):
 
 def refund_html(order, customer, plain_text=""):
     def build():
+        from apps.orders.refunds import refund_amount_for  # lazy: avoids a circular import
+        refund_amount = refund_amount_for(order)
         name = esc(customer.name) if customer and customer.name else "there"
+        # NEW (Bug 8): a returned order ends as "refunded"; a cancelled one stays "cancelled".
+        reason_text = (
+            "your return was approved and your payment has been refunded."
+            if order.status == "refunded"
+            else "your order was cancelled and your payment has been refunded."
+        )
         body = (
             icon_circle("&#8617;")
             + heading(
                 "Your refund has been processed",
-                f"Hi {name}, your order was cancelled and your payment has been refunded.",
+                f"Hi {name}, {reason_text}",
             )
             + kv_table([
                 ("Order number", f"<strong>#{esc(order.order_number)}</strong>"),
-                ("Refunded amount", f"<strong>{money(order.total_amount)}</strong>"),
+                ("Refunded amount", f"<strong>{money(refund_amount)}</strong>"),
                 # NEW (Dec 2026 - refund flow): shown for manual QR refunds
                 ("Transaction ID", esc(getattr(getattr(order, "payment", None), "refund_transaction_reference", None) or "")),
             ])
@@ -415,7 +426,7 @@ def refund_html(order, customer, plain_text=""):
         return render_email(
             f"Refund processed - Order #{order.order_number}",
             body,
-            preheader=f"{money(order.total_amount)} refunded for order #{order.order_number}.",
+            preheader=f"{money(refund_amount)} refunded for order #{order.order_number}.",
         )
 
     return _safe(build, "Refund processed", plain_text)

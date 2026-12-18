@@ -982,6 +982,9 @@ class CheckoutPrefillSerializer(serializers.Serializer):
 class SaveAddressSerializer(serializers.Serializer):
     shipping_address = serializers.CharField(max_length=500)
     city = serializers.CharField(max_length=CITY_MAX_LENGTH)
+    # NEW (Bug 9): province dropdown value - checked against the city (same
+    # rule as checkout), not stored.
+    province = serializers.CharField(required=False, allow_blank=True, max_length=50)
     postal_code = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -1019,3 +1022,13 @@ class SaveAddressSerializer(serializers.Serializer):
         if not is_valid_local_phone(cleaned):
             raise serializers.ValidationError(PHONE_ERROR)
         return cleaned
+
+    # NEW (Bug 9): the city must belong to the selected province.
+    def validate(self, attrs):
+        province = (attrs.pop("province", "") or "").strip()
+        if not province:
+            raise serializers.ValidationError({"province": "Please select your province."})
+        _canonical, error = check_city_province(attrs["city"], province)
+        if error:
+            raise serializers.ValidationError({"province": error})
+        return attrs

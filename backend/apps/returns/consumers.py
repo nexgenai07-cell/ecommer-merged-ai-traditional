@@ -121,6 +121,15 @@ class ComplaintConsumer(AsyncJsonWebsocketConsumer):
             await self.send_json({"error": "message is required."})
             return
 
+        # FIX (Bug 7): the complaint object was loaded once at connect time,
+        # so re-check the CURRENT status - it may have been closed since.
+        if await self._is_closed():
+            await self.send_json({
+                "error": "This complaint is closed. You can no longer send messages.",
+                "code": "complaint_closed",
+            })
+            return
+
         payload = await self._create_message_and_notify(message.strip())
 
         await self.channel_layer.group_send(
@@ -134,6 +143,12 @@ class ComplaintConsumer(AsyncJsonWebsocketConsumer):
     # broadcast_complaint_message() (the REST fallback path) above.
     async def complaint_message(self, event):
         await self.send_json(event["payload"])
+
+    @sync_to_async
+    def _is_closed(self):
+        return Complaint.objects.filter(
+            id=self.complaint_id, status="closed"
+        ).exists()
 
     @sync_to_async
     def _get_authorized_complaint(self):

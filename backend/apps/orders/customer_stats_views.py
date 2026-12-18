@@ -108,6 +108,12 @@ class MyOrderStatusCountsView(APIView):
             delivered=Count("id", filter=Q(status="delivered")),
             cancelled=Count("id", filter=Q(status="cancelled")),
             rejected=Count("id", filter=Q(payment__status="rejected")),
+            # NEW (Bug 8): a returned order is no longer "delivered" - it is
+            # refund_pending until the refund is sent, then refunded. These two
+            # numbers let My Orders show tabs for them (GET /orders/?status=
+            # refund_pending or refunded already filters correctly).
+            refund_pending=Count("id", filter=Q(status="refund_pending")),
+            refunded=Count("id", filter=Q(status="refunded")),
         )
         return Response(counts)
 
@@ -151,6 +157,9 @@ class MyDashboardSummaryView(APIView):
             out_for_delivery=Count("id", filter=Q(status="out_for_delivery")),
             delivered=Count("id", filter=Q(status="delivered")),
             cancelled=Count("id", filter=Q(status="cancelled")),
+            # NEW (Bug 8): returned orders move out of "delivered".
+            refund_pending=Count("id", filter=Q(status="refund_pending")),
+            refunded=Count("id", filter=Q(status="refunded")),
             # Orders where the customer still has to upload a QR proof.
             awaiting_proof=Count("id", filter=Q(status="order_placed")),
             # Rejected proof that can still be re-uploaded (not yet

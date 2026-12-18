@@ -28,7 +28,7 @@ import logging
 from django.db.models.signals import post_delete, post_save, pre_save
 from django.dispatch import receiver
 
-from apps.notifications.live_events import push, PUBLIC_GROUP
+from apps.notifications.live_events import push, PUBLIC_GROUP, user_group, admin_store_group
 from .models import Discount, Product, ProductImage, ProductVariant
 
 logger = logging.getLogger(__name__)
@@ -116,11 +116,82 @@ def product_category_before_save(sender, instance, raw=False, update_fields=None
         logger.exception("could not read previous category for product %s", instance.pk)
 
 
+# ------------------------------------------------------------------
+# NEW (Bug 1 / Bug 13): price change while the customer is checking out.
+#
+# "product_update" (public) already tells open product pages the new price,
+# but a customer sitting in the cart / checkout only found out when the
+# order failed with "price has been updated". Now every logged-in customer
+# who has the product in their cart ALSO gets a private
+#     cart_price_update {product_ids, reason}
+# reason = "price_changed" | "sale_changed". The frontend should reload the
+# cart (GET /cart/) and show the new total / a notice before they pay.
+# ------------------------------------------------------------------
+MAX_CART_PRICE_PUSH_USERS = 500
+
+
+def notify_carts_price_changed(product_ids, reason="price_changed"):
+    try:
+        from apps.cart.models import CartItem
+
+        product_ids = [pid for pid in set(product_ids) if pid]
+        if not product_ids:
+            return
+        user_ids = list(
+            CartItem.objects.filter(
+                product_id__in=product_ids, cart__user__isnull=False
+            )
+            .values_list("cart__user_id", flat=True)
+            .distinct()[:MAX_CART_PRICE_PUSH_USERS]
+        )
+        payload = {"product_ids": sorted(product_ids), "reason": reason}
+        for user_id in user_ids:
+            push(user_group(user_id), "cart_price_update", payload)
+    except Exception:
+        logger.exception("cart price live push failed (products %s)", product_ids)
+
+
+@receiver(pre_save, sender=Product)
+def product_price_before_save(sender, instance, raw=False, update_fields=None, **kwargs):
+    instance._price_changed = False
+    if raw or instance.pk is None:
+        return
+    if update_fields is not None and not {"price", "original_price"} & set(update_fields):
+        return
+    try:
+        old = (
+            Product.objects.filter(pk=instance.pk)
+            .values_list("price", "original_price")
+            .first()
+        )
+        if old is not None and (old[0] != instance.price or old[1] != instance.original_price):
+            instance._price_changed = True
+    except Exception:
+        logger.exception("could not read previous price for product %s", instance.pk)
+
+
+@receiver(pre_save, sender=ProductVariant)
+def variant_price_before_save(sender, instance, raw=False, update_fields=None, **kwargs):
+    instance._price_changed = False
+    if raw or instance.pk is None:
+        return
+    if update_fields is not None and "price" not in set(update_fields):
+        return
+    try:
+        old = ProductVariant.objects.filter(pk=instance.pk).values_list("price", flat=True).first()
+        if old is not None and old != instance.price:
+            instance._price_changed = True
+    except Exception:
+        logger.exception("could not read previous price for variant %s", instance.pk)
+
+
 @receiver(post_save, sender=Product)
 def product_saved(sender, instance, created, raw=False, update_fields=None, **kwargs):
     if raw:  # loaddata/fixtures
         return
     broadcast_product(instance, created=created)
+    if getattr(instance, "_price_changed", False):
+        notify_carts_price_changed([instance.id], "price_changed")
     if update_fields is None or not set(update_fields) <= STOCK_ONLY_FIELDS:
         broadcast_product_detail(instance.id, instance.store_id)
 
@@ -135,6 +206,9 @@ def product_child_changed(sender, instance, raw=False, **kwargs):
     if raw:
         return
     broadcast_product_detail(instance.product_id)
+    # Bug 1: a variant price edit must also reach customers who have it in the cart.
+    if sender is ProductVariant and getattr(instance, "_price_changed", False):
+        notify_carts_price_changed([instance.product_id], "price_changed")
 
 
 # ------------------------------------------------------------------
@@ -201,12 +275,64 @@ def discount_saved(sender, instance, created, raw=False, **kwargs):
 # Badges depend on reviews ("Top Rated") and orders ("Best Seller",
 # "Trending", "Popular"), so tell open pages when those change.
 # ------------------------------------------------------------------
+# ------------------------------------------------------------------
+# NEW (Bug 11): reviews live on BOTH sides.
+#
+#   review_update {review_id, product_id, store_id, status, action}
+#     action = created | updated | moderated | deleted
+#   sent to
+#     * the store's admins  (live_admin_store_<id>)  -> a new / edited review
+#       shows in the admin Reviews list without a refresh
+#     * the review's author (live_user_<id>)          -> their review status
+#       (pending -> approved / rejected) changes live
+#     * everyone (live_public) - but only when it matters to the public
+#       page (the review is / was approved), never for a fresh pending one.
+#   The payload has no review text; the frontend just refetches its list.
+# ------------------------------------------------------------------
+def broadcast_review(review, action):
+    try:
+        store_id = (
+            Product.objects.filter(pk=review.product_id)
+            .values_list("store_id", flat=True)
+            .first()
+        )
+        data = {
+            "review_id": review.id,
+            "product_id": review.product_id,
+            "store_id": store_id,
+            "status": review.status,
+            "action": action,
+        }
+        if store_id:
+            push(admin_store_group(store_id), "review_update", data)
+        if review.user_id:
+            push(user_group(review.user_id), "review_update", data)
+        if review.status == "approved" or action != "created":
+            push(PUBLIC_GROUP, "review_update", data)
+    except Exception:
+        logger.exception("review live push failed for review %s", getattr(review, "id", None))
+
+
 @receiver(post_save, sender="products.Review")
-@receiver(post_delete, sender="products.Review")
-def review_changed(sender, instance, raw=False, **kwargs):
+def review_saved(sender, instance, created, raw=False, update_fields=None, **kwargs):
     if raw:
         return
     broadcast_product_detail(instance.product_id)
+    if created:
+        action = "created"
+    elif update_fields is not None and set(update_fields) <= {"status", "updated_at"}:
+        action = "moderated"
+    else:
+        action = "updated"
+    broadcast_review(instance, action)
+
+
+@receiver(post_delete, sender="products.Review")
+def review_deleted(sender, instance, raw=False, **kwargs):
+    if raw:
+        return
+    broadcast_product_detail(instance.product_id)
+    broadcast_review(instance, "deleted")
 
 
 @receiver(post_save, sender="orders.Order")

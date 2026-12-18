@@ -140,6 +140,8 @@ def send_refund_confirmation_email(order):
         return False
 
     subject = f"Refund Processed — Order #{order.order_number}"
+    from apps.orders.refunds import refund_amount_for  # lazy: avoids a circular import
+    refund_amount = refund_amount_for(order)
     payment = getattr(order, "payment", None)
     reference = getattr(payment, "refund_transaction_reference", None)
     is_qr = getattr(payment, "payment_method", "") == "qr"
@@ -148,7 +150,7 @@ def send_refund_confirmation_email(order):
         # the same Easypaisa/JazzCash account, and carry a Transaction ID.
         message = (
             f"Hi {customer.name},\n\n"
-            f"Your refund of Rs. {order.total_amount} for order #{order.order_number} "
+            f"Your refund of Rs. {refund_amount} for order #{order.order_number} "
             "has been sent to the same Easypaisa/JazzCash account you paid from.\n"
             + (f"Transaction ID: {reference}\n" if reference else "")
             + "\nIt can take 3 to 5 working days to show in your account."
@@ -156,8 +158,10 @@ def send_refund_confirmation_email(order):
     else:
         message = (
             f"Hi {customer.name},\n\n"
-            f"Your order #{order.order_number} was cancelled and your payment of "
-            f"Rs. {order.total_amount} has been refunded.\n\n"
+            f"Your {'return for order' if order.status == 'refunded' else 'order'} "
+            f"#{order.order_number} was "
+            f"{'approved' if order.status == 'refunded' else 'cancelled'} and your payment of "
+            f"Rs. {refund_amount} has been refunded.\n\n"
             "If you paid by card, please allow a few business days for the refund "
             "to reflect in your account."
         )

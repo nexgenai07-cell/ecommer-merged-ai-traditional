@@ -209,6 +209,22 @@ class AdminPaymentAccountSerializer(serializers.ModelSerializer):
             except ValueError as exc:
                 errors["iban"] = str(exc)
 
+        # FIX (Bug 3): QR image is mandatory for every account, and the IBAN is
+        # mandatory for bank accounts.
+        if method == "bank" and not attrs.get("iban"):
+            errors["iban"] = "IBAN number is required for a bank account."
+
+        if self.instance is None:
+            has_qr = bool(attrs.get("qr_image"))
+        elif "qr_image" in attrs:
+            has_qr = bool(attrs["qr_image"])
+        elif attrs.get("remove_qr_image"):
+            has_qr = False
+        else:
+            has_qr = bool(self.instance.qr_image)
+        if not has_qr:
+            errors["qr_image"] = "QR code image is required."
+
         if errors:
             raise serializers.ValidationError(errors)
 

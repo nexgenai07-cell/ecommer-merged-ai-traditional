@@ -308,6 +308,17 @@ class ComplaintMessageView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # FIX (Bug 7): once a complaint is closed its conversation is
+        # read-only for BOTH sides (history can still be read via GET).
+        if complaint.status == "closed":
+            return Response(
+                {
+                    "error": "This complaint is closed. You can no longer send messages.",
+                    "code": "complaint_closed",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         # An admin message goes to the customer. A customer message goes
         # to the assigned admin, or the first active admin as fallback.
         if sender_is_admin:
@@ -432,6 +443,22 @@ class AdminComplaintStatusUpdateView(APIView):
 
         complaint.status = new_status
         complaint.save()
+
+        # FIX (Bug 7): tell anyone who has this complaint's chat open right
+        # now that it was closed, so the input can be disabled live.
+        if new_status == "closed" and old_status != "closed":
+            try:
+                broadcast_complaint_message(
+                    complaint.id,
+                    {
+                        "event": "complaint_closed",
+                        "complaint": complaint.id,
+                        "status": "closed",
+                        "chat_enabled": False,
+                    },
+                )
+            except Exception:
+                pass
 
         # FIX (Frontend Bug Report — Audit Logs, Sep 2026): no admin write
         # endpoint besides Adjust Stock was writing to the shared AuditLog

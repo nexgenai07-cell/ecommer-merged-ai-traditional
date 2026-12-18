@@ -33,10 +33,32 @@ from .models import OrderStatusHistory
 logger = logging.getLogger(__name__)
 
 
-def start_refund(order, reason=""):
+def refund_amount_for(order):
+    """NEW (Bug 6): how much is actually going back to the customer.
+    A (possibly partial) approved return stores its own refund_amount;
+    everything else (cancellations, old returns) refunds the full payment."""
+    from apps.returns.models import Return
+
+    ret = (
+        Return.objects.filter(
+            order=order, status="approved", refund_amount__isnull=False
+        )
+        .order_by("-id")
+        .first()
+    )
+    if ret is not None:
+        return ret.refund_amount
+    payment = getattr(order, "payment", None)
+    return payment.amount if payment is not None else order.total_amount
+
+
+def start_refund(order, reason="", mark_order=False):
     """Marks the payment 'refund_pending' if (and only if) it was paid.
     Returns True when a refund was started. DB changes only - call
-    notify_refund_started() after the transaction."""
+    notify_refund_started() after the transaction.
+
+    mark_order=True (used for approved RETURNS, Bug 8) also moves the order
+    itself to "refund_pending". Cancelled orders stay "cancelled"."""
     payment = getattr(order, "payment", None)
     if payment is None or payment.status != "paid":
         return False
@@ -45,7 +67,11 @@ def start_refund(order, reason=""):
     payment.refunded_at = None
     payment.save(update_fields=["status", "refunded_at"])
 
-    note = f"Rs. {payment.amount} refund pending"
+    if mark_order:
+        order.status = "refund_pending"
+        order.save(update_fields=["status", "updated_at"])
+
+    note = f"Rs. {refund_amount_for(order)} refund pending"
     if reason:
         note += f" ({reason})"
     OrderStatusHistory.record(order, "refund_pending", note=note)
@@ -54,7 +80,7 @@ def start_refund(order, reason=""):
 
 def notify_refund_started(order, user, what="your order"):
     """In-app notification for the customer and for the store admins."""
-    amount = order.payment.amount
+    amount = refund_amount_for(order)
     try:
         if user is not None:
             create_notification(
@@ -106,10 +132,17 @@ def complete_refund(order, transaction_id, method="manual"):
         ]
     )
 
+    amount = refund_amount_for(order)
+
+    # NEW (Bug 8): a returned order goes refund_pending -> refunded.
+    if order.status == "refund_pending":
+        order.status = "refunded"
+        order.save(update_fields=["status", "updated_at"])
+
     OrderStatusHistory.record(
         order,
         "refunded",
-        note=f"Rs. {payment.amount} refunded (Transaction ID {transaction_id})",
+        note=f"Rs. {amount} refunded (Transaction ID {transaction_id})",
     )
 
     user = order.customer.user if order.customer_id else None
@@ -120,7 +153,7 @@ def complete_refund(order, transaction_id, method="manual"):
                 store=order.store,
                 title="Refund processed",
                 message=(
-                    f"Rs. {payment.amount} has been refunded for order "
+                    f"Rs. {amount} has been refunded for order "
                     f"{order.order_number}. Transaction ID: {transaction_id}."
                 ),
                 notification_type="order",

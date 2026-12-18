@@ -604,10 +604,27 @@ def confirm_stock_for_order(order, user=None):
 # already back to 0 for its own items (deduct_stock_for_order already
 # dropped reserved_stock at payment confirmation), so — unlike
 # release_reserved_stock_for_order — only total_stock needs to move here.
-def restock_returned_order(order, user=None):
+def restock_returned_order(order, user=None, only_quantities=None):
     # UPDATED (Oct 2026 — product variants): items with a variant go back
     # into that variant's stock, then the product's totals are re-summed.
+    #
+    # UPDATED (Bug 6): only_quantities = {order_item_id: units} restocks
+    # just those items and just those units (partial return). None = the
+    # whole order, as before. The quantity is overridden on the in-memory
+    # copies only - nothing here saves the OrderItem rows.
     items, variant_items = _split_order_items(order)
+
+    if only_quantities is not None:
+        def _only(rows):
+            kept = []
+            for row in rows:
+                if row.id in only_quantities:
+                    row.quantity = min(only_quantities[row.id], row.quantity)
+                    kept.append(row)
+            return kept
+
+        items = _only(items)
+        variant_items = _only(variant_items)
 
     if not items and not variant_items:
         return
@@ -1653,6 +1670,10 @@ class SaveAddressView(APIView):
         store = Store.objects.first()
         customer = get_or_create_customer(request.user, store_id=store.id if store else 1)
 
+        # NEW (Bug 12): remember the old address so not-yet-shipped orders
+        # placed with it can follow the change (see address_sync.py).
+        old_address, old_city, old_phone = customer.address, customer.city, customer.phone
+
         customer.address = data["shipping_address"]
         customer.city = data["city"]
         customer.postal_code = data.get("postal_code", customer.postal_code)
@@ -1660,6 +1681,15 @@ class SaveAddressView(APIView):
             customer.phone = data["phone"]
         customer.save(
             update_fields=["address", "city", "postal_code", "phone", "updated_at"]
+        )
+
+        from .address_sync import sync_open_orders_address
+        sync_open_orders_address(
+            customer,
+            old_address, old_city,
+            customer.address, customer.city,
+            new_postal_code=customer.postal_code,
+            old_phone=old_phone, new_phone=customer.phone,
         )
 
         return Response(
@@ -2053,6 +2083,20 @@ class AdminOrderStatusUpdateView(APIView):
                     "error": (
                         "This order has been cancelled — its status is "
                         "final and cannot be changed."
+                    )
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # NEW (Bug 8): a returned order is handled by the refund flow
+        # (refund_pending -> refunded via the refund endpoint), never by
+        # hand from here.
+        if order.status in ("refund_pending", "refunded"):
+            return Response(
+                {
+                    "error": (
+                        "This order has been returned — its status is "
+                        "managed by the refund process and cannot be changed here."
                     )
                 },
                 status=status.HTTP_400_BAD_REQUEST,
