@@ -130,25 +130,39 @@ def product_category_before_save(sender, instance, raw=False, update_fields=None
 MAX_CART_PRICE_PUSH_USERS = 500
 
 
-def notify_carts_price_changed(product_ids, reason="price_changed"):
+def notify_carts_price_changed(product_ids=None, reason="price_changed",
+                               category_ids=None, all_products=False):
+    """Pushes cart_price_update to logged-in customers whose cart holds an
+    affected product. Affected = the given product_ids, or every product in
+    category_ids (sale on categories), or every product (whole-store sale).
+    Each customer's payload lists only THEIR affected cart products."""
     try:
         from apps.cart.models import CartItem
 
-        product_ids = [pid for pid in set(product_ids) if pid]
-        if not product_ids:
-            return
-        user_ids = list(
-            CartItem.objects.filter(
-                product_id__in=product_ids, cart__user__isnull=False
+        qs = CartItem.objects.filter(cart__user__isnull=False)
+        if all_products:
+            pass
+        elif category_ids:
+            qs = qs.filter(product__category_id__in=list(category_ids))
+        else:
+            product_ids = [pid for pid in set(product_ids or []) if pid]
+            if not product_ids:
+                return
+            qs = qs.filter(product_id__in=product_ids)
+
+        rows = qs.values_list("cart__user_id", "product_id").distinct()[:5000]
+        per_user = {}
+        for user_id, product_id in rows:
+            if user_id in per_user or len(per_user) < MAX_CART_PRICE_PUSH_USERS:
+                per_user.setdefault(user_id, set()).add(product_id)
+        for user_id, ids in per_user.items():
+            push(
+                user_group(user_id),
+                "cart_price_update",
+                {"product_ids": sorted(ids), "reason": reason},
             )
-            .values_list("cart__user_id", flat=True)
-            .distinct()[:MAX_CART_PRICE_PUSH_USERS]
-        )
-        payload = {"product_ids": sorted(product_ids), "reason": reason}
-        for user_id in user_ids:
-            push(user_group(user_id), "cart_price_update", payload)
     except Exception:
-        logger.exception("cart price live push failed (products %s)", product_ids)
+        logger.exception("cart price live push failed (reason %s)", reason)
 
 
 @receiver(pre_save, sender=Product)

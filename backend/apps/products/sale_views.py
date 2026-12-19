@@ -73,8 +73,18 @@ def broadcast_sale(sale, action="updated"):
             )
             for product_id in product_ids:
                 broadcast_product_detail(product_id, sale.store_id)
-            if product_ids:
+            # Customers who have an affected product in their cart: selected
+            # products, every product of the selected categories, or (whole
+            # store) every product in any cart.
+            if sale.scope == "products":
                 notify_carts_price_changed(product_ids, "sale_changed")
+            elif sale.scope == "categories":
+                notify_carts_price_changed(
+                    reason="sale_changed",
+                    category_ids=list(sale.categories.values_list("id", flat=True)),
+                )
+            else:
+                notify_carts_price_changed(reason="sale_changed", all_products=True)
         except Exception:
             logger.exception("sale live push failed for sale %s", sale.id)
 

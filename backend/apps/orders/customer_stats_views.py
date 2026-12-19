@@ -181,12 +181,18 @@ class MyDashboardSummaryView(APIView):
         total_spent = sum(
             (o.total_amount for o in paid_orders), Decimal("0.00")
         )
+        # NEW (Bug 6): a partial return refunds only the returned items, so use
+        # the return's own refund_amount when the order has one.
+        def _refund_value(o):
+            ret = o.returns.filter(status="approved", refund_amount__isnull=False).first()
+            return ret.refund_amount if ret is not None else o.total_amount
+
         refunded_amount = sum(
-            (o.total_amount for o in orders.filter(payment__status="refunded")),
+            (_refund_value(o) for o in orders.filter(payment__status="refunded")),
             Decimal("0.00"),
         )
         refund_pending_amount = sum(
-            (o.total_amount for o in orders.filter(payment__status="refund_pending")),
+            (_refund_value(o) for o in orders.filter(payment__status="refund_pending")),
             Decimal("0.00"),
         )
 

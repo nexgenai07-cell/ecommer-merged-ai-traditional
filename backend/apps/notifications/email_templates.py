@@ -49,10 +49,10 @@ FONT = "-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
 # Where the buttons in emails lead. Both default to the store home page; if
 # your frontend has dedicated pages, set the path here (e.g. "/cart").
 CART_PATH = ""
-# FIX: the frontend has no "/orders" route (it 404s). The real order detail
-# page is "/account/orders/<order_number>". Override the base with
-# FRONTEND_ORDERS_PATH in settings/.env if the frontend route ever changes.
-ORDERS_PATH = getattr(settings, "FRONTEND_ORDERS_PATH", "/account/orders") or "/account/orders"
+# FIX (Bug 4): "View My Orders" used to point at "" (= home page). It now points
+# to the Orders page. Override with FRONTEND_ORDERS_PATH in settings/.env if
+# your frontend route is different (e.g. "/my-orders" or "/account/orders").
+ORDERS_PATH = getattr(settings, "FRONTEND_ORDERS_PATH", "/orders") or "/orders"
 
 
 # ---------------------------------------------------------------------------
@@ -88,13 +88,6 @@ def fmt_dt(value):
 def store_url(path=""):
     base = (getattr(settings, "FRONTEND_URL", "") or "").rstrip("/")
     return f"{base}{path}" if base else ""
-
-
-def order_url(order):
-    """Link to this order's detail page: /account/orders/<order_number>."""
-    number = getattr(order, "order_number", "") or ""
-    base = ORDERS_PATH.rstrip("/")
-    return store_url(f"{base}/{number}" if number else base)
 
 
 def get_store_info():
@@ -460,7 +453,7 @@ def order_status_html(order, title, message):
             + heading(title)
             + paragraph(_multiline(message), align="center", margin="0 0 24px 0")
             + kv_table([("Order number", f"<strong>#{esc(order.order_number)}</strong>")])
-            + button("View My Orders", order_url(order))
+            + button("View My Orders", store_url(ORDERS_PATH))
         )
         return render_email(
             f"Order {order.order_number}: {title}",
