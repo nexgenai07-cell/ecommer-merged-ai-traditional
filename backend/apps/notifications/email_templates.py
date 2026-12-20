@@ -25,6 +25,7 @@
 
 import html
 import logging
+from urllib.parse import quote
 from decimal import Decimal, InvalidOperation
 
 from django.conf import settings
@@ -48,11 +49,16 @@ FONT = "-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif"
 
 # Where the buttons in emails lead. Both default to the store home page; if
 # your frontend has dedicated pages, set the path here (e.g. "/cart").
-CART_PATH = ""
+# FIX (Dec 2026): "Complete My Order" (abandoned-cart email) now opens the cart
+# page, where the customer's items already are (add more or go to checkout).
+# If your frontend cart route is different, set FRONTEND_CART_PATH in settings/.env.
+CART_PATH = getattr(settings, "FRONTEND_CART_PATH", "/cart") or "/cart"
 # FIX (Bug 4): "View My Orders" used to point at "" (= home page). It now points
 # to the Orders page. Override with FRONTEND_ORDERS_PATH in settings/.env if
 # your frontend route is different (e.g. "/my-orders" or "/account/orders").
-ORDERS_PATH = getattr(settings, "FRONTEND_ORDERS_PATH", "/orders") or "/orders"
+# FIX (Dec 2026): the button now opens the DETAIL page of the order the email
+# is about: <FRONTEND_URL>/account/orders/<order_number>  (not the whole list).
+ORDERS_PATH = getattr(settings, "FRONTEND_ORDERS_PATH", "/account/orders") or "/account/orders"
 
 
 # ---------------------------------------------------------------------------
@@ -88,6 +94,34 @@ def fmt_dt(value):
 def store_url(path=""):
     base = (getattr(settings, "FRONTEND_URL", "") or "").rstrip("/")
     return f"{base}{path}" if base else ""
+
+
+def order_detail_url(order):
+    """Link behind the "View My Order" button of an order email.
+
+    Guest account (created automatically at guest checkout; no password, email
+    not verified - same test as apps/orders/guest_checkout.is_guest_account)
+        -> <FRONTEND_URL>/order/<token>   the secure order link: opens THIS
+           order directly, NO login needed. A fresh 30-day token is issued
+           each time (old links keep working).
+    Registered customer
+        -> <FRONTEND_URL>/account/orders/<order_number>  (login, then the
+           detail page of that order).
+    Falls back to the orders list if the order has no number."""
+    number = (getattr(order, "order_number", "") or "").strip()
+    path = f"{ORDERS_PATH.rstrip('/')}/{quote(number, safe='')}" if number else ORDERS_PATH
+
+    try:
+        customer = getattr(order, "customer", None)  # Order has no .user; it is order.customer.user
+        user = getattr(customer, "user", None)
+        if user is not None and not user.has_usable_password() and not user.email_verified:
+            from apps.orders.guest_access import build_order_link, issue_order_access_token  # lazy: no import cycle
+
+            return build_order_link(issue_order_access_token(order))
+    except Exception:
+        logger.exception("email_templates: could not build guest order link")
+
+    return store_url(path)
 
 
 def get_store_info():
@@ -453,7 +487,7 @@ def order_status_html(order, title, message):
             + heading(title)
             + paragraph(_multiline(message), align="center", margin="0 0 24px 0")
             + kv_table([("Order number", f"<strong>#{esc(order.order_number)}</strong>")])
-            + button("View My Orders", store_url(ORDERS_PATH))
+            + button("View My Order", order_detail_url(order))
         )
         return render_email(
             f"Order {order.order_number}: {title}",
