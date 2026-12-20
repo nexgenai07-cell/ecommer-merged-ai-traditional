@@ -96,25 +96,40 @@ def store_url(path=""):
     return f"{base}{path}" if base else ""
 
 
+def _is_guest_order(order):
+    """True when the order was placed through guest checkout.
+
+    Guest checkout can be used with ANY email - even one that already has a
+    registered account (password / Google) - so the account alone cannot tell.
+    Every guest order gets a secure order-link token when it is placed
+    (apps/orders/guest_checkout._finish), a normal logged-in order never does.
+    A not-yet-verified, password-less account is also treated as guest."""
+    try:
+        if order.access_tokens.exists():
+            return True
+    except Exception:
+        logger.exception("email_templates: could not check order access tokens")
+    try:
+        user = getattr(getattr(order, "customer", None), "user", None)  # Order has no .user
+        return bool(user is not None and not user.has_usable_password() and not user.email_verified)
+    except Exception:
+        return False
+
+
 def order_detail_url(order):
     """Link behind the "View My Order" button of an order email.
 
-    Guest account (created automatically at guest checkout; no password, email
-    not verified - same test as apps/orders/guest_checkout.is_guest_account)
-        -> <FRONTEND_URL>/order/<token>   the secure order link: opens THIS
-           order directly, NO login needed. A fresh 30-day token is issued
-           each time (old links keep working).
-    Registered customer
-        -> <FRONTEND_URL>/account/orders/<order_number>  (login, then the
-           detail page of that order).
+    Guest order -> <FRONTEND_URL>/order/<token>  (secure order link: opens THIS
+                   order directly, NO login). A fresh 30-day token is issued
+                   each time; older links keep working.
+    Normal order -> <FRONTEND_URL>/account/orders/<order_number>  (login, then
+                   the detail page of that order).
     Falls back to the orders list if the order has no number."""
     number = (getattr(order, "order_number", "") or "").strip()
     path = f"{ORDERS_PATH.rstrip('/')}/{quote(number, safe='')}" if number else ORDERS_PATH
 
     try:
-        customer = getattr(order, "customer", None)  # Order has no .user; it is order.customer.user
-        user = getattr(customer, "user", None)
-        if user is not None and not user.has_usable_password() and not user.email_verified:
+        if _is_guest_order(order):
             from apps.orders.guest_access import build_order_link, issue_order_access_token  # lazy: no import cycle
 
             return build_order_link(issue_order_access_token(order))
