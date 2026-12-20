@@ -1,5 +1,6 @@
 # PATH: apps/products/views.py
 import json
+import logging
 from decimal import Decimal, InvalidOperation
 
 from rest_framework import viewsets, permissions, status, filters
@@ -38,7 +39,7 @@ from core.pagination import StandardResultsPagination
 class ProductViewSet(viewsets.ModelViewSet):
     """
     GET    /api/v1/products/             -> list (anyone)
-    POST   /api/v1/products/             -> create (admin only); optional "variants" list creates them in the same request
+    POST   /api/v1/products/             -> create (admin only); optional "variants" list creates them in the same request; optional images: "images" (files) + "image_colors" (same order, "" = general) and/or "image_urls"
     GET    /api/v1/products/{id}/        -> retrieve (anyone)
     PUT    /api/v1/products/{id}/        -> update (admin only)
     DELETE /api/v1/products/{id}/        -> soft delete (admin only)
@@ -226,6 +227,124 @@ class ProductViewSet(viewsets.ModelViewSet):
         sync_product_stock_from_variants(product)
         return variants
 
+    # NEW (Dec 2026 - per-variant images on "Add Product"): most images
+    # accepted in one "Add Product" request (the admin form shows "x/24").
+    MAX_IMAGES_ON_CREATE = 24
+
+    def _parse_list_field(self, request, key):
+        """
+        A list sent either as a JSON list / JSON string ('["", "Black"]') or,
+        in multipart/form-data, as the same field repeated. Missing = [].
+        """
+        data = request.data
+        raw = data.getlist(key) if hasattr(data, "getlist") else data.get(key)
+        if raw is None:
+            return []
+        if isinstance(raw, str):
+            raw = [raw]
+        if len(raw) == 1 and isinstance(raw[0], str) and raw[0].strip().startswith("["):
+            try:
+                raw = json.loads(raw[0])
+            except ValueError:
+                raise DRFValidationError({key: ["Send a valid JSON list."]})
+        if not isinstance(raw, (list, tuple)):
+            raise DRFValidationError({key: ["Must be a list."]})
+        return list(raw)
+
+    def _collect_create_images(self, request, variant_rows):
+        """
+        All images sent with the create request, as [(file, color), ...] in
+        the order they were sent. color "" = a general image (shown for every
+        color); otherwise it is one of the colors in `variants`, stored with
+        the spelling of the first variant that uses it.
+
+        Accepted fields (all optional, any mix):
+          image            one file            (old behaviour, still works)
+          image_url        one website URL     (old behaviour, still works)
+          image_color      color of the two fields above
+          images           several files       (multipart: repeat the field)
+          image_colors     colors of `images`, same order, "" = general
+          image_urls       list of URLs or {"url": ..., "color": ...} objects
+
+        Everything is validated / downloaded BEFORE the product is saved, so
+        a bad image or color never leaves a half-created product behind.
+        Raises DRFValidationError (400) on any problem.
+        """
+        colors = {}
+        for row in variant_rows:
+            name = str(row.get("color") or "").strip()
+            if name:
+                colors.setdefault(name.lower(), name)
+
+        def _color(raw, field):
+            raw = str(raw or "").strip()
+            if not raw:
+                return ""
+            found = colors.get(raw.lower())
+            if found:
+                return found
+            hint = (
+                f"Available colors: {', '.join(colors.values())}."
+                if colors
+                else "None of the variants has a color, so images can only be general."
+            )
+            raise DRFValidationError(
+                {field: [f"'{raw}' is not a color of this product's variants. {hint}"]}
+            )
+
+        def _check(file, field):
+            error = get_product_image_error(file)
+            if error:
+                raise DRFValidationError({"error": error, field: [error]})
+
+        def _download(url, field):
+            try:
+                return download_image_from_url(url)
+            except DRFValidationError as exc:
+                detail = exc.detail
+                message = detail[0] if isinstance(detail, list) and detail else detail
+                raise DRFValidationError({"error": str(message), field: [str(message)]})
+
+        found = []
+
+        # Old single-image fields.
+        single_color = _color(request.data.get("image_color"), "image_color")
+        single = request.FILES.get("image")
+        if single:
+            _check(single, "image")
+            found.append((single, single_color))
+        else:
+            url = (request.data.get("image_url") or "").strip()
+            if url:
+                found.append((_download(url, "image_url"), single_color))
+
+        # Several files + their colors.
+        files = request.FILES.getlist("images")
+        file_colors = self._parse_list_field(request, "image_colors")
+        if len(file_colors) > len(files):
+            raise DRFValidationError(
+                {"image_colors": ["More colors than images were sent."]}
+            )
+        for index, file in enumerate(files):
+            _check(file, "images")
+            raw = file_colors[index] if index < len(file_colors) else ""
+            found.append((file, _color(raw, "image_colors")))
+
+        # Several website URLs (each a string, or {"url", "color"}).
+        for item in self._parse_list_field(request, "image_urls"):
+            if isinstance(item, dict):
+                url, raw = str(item.get("url") or "").strip(), item.get("color")
+            else:
+                url, raw = str(item or "").strip(), ""
+            if url:
+                found.append((_download(url, "image_urls"), _color(raw, "image_urls")))
+
+        if len(found) > self.MAX_IMAGES_ON_CREATE:
+            raise DRFValidationError(
+                {"images": [f"At most {self.MAX_IMAGES_ON_CREATE} images are allowed."]}
+            )
+        return found
+
     def create(self, request, *args, **kwargs):
         from django.db import transaction
 
@@ -235,24 +354,11 @@ class ProductViewSet(viewsets.ModelViewSet):
         serializer = self.get_serializer(data=request.data, context=context)
         serializer.is_valid(raise_exception=True)
 
-        # NEW (Dec 2026 - "new things" #2): "image_url" (an image on any
-        # website) can be sent instead of an image file. The download happens
-        # BEFORE the product is saved, so a bad URL never leaves a
-        # half-created product behind (and a retry cannot create a duplicate).
-        image = request.FILES.get("image")
-        if not image:
-            image, error = self._remote_image_from_request(request)
-            if error:
-                return error
-
-        # FIX (Bug 14): too big / wrong type -> clear 400 BEFORE the product
-        # is saved (no half-created product, no Cloudinary 500).
-        image_error = get_product_image_error(image)
-        if image_error:
-            return Response(
-                {"error": image_error, "image": [image_error]},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
+        # UPDATED (Dec 2026): any number of images, each general or tied to
+        # one variant color (see _collect_create_images). Downloads, size /
+        # type checks and color checks all happen BEFORE the product is
+        # saved, so a bad image never leaves a half-created product behind.
+        images = self._collect_create_images(request, variant_rows)
 
         variants = []
         with transaction.atomic():
@@ -266,12 +372,24 @@ class ProductViewSet(viewsets.ModelViewSet):
                 variants = self._create_variants(request, product, variant_rows)
                 product.refresh_from_db()
 
-        if image:
-            ProductImage.objects.create(
-                product=product,
-                image=image,
-                is_primary=True,
-            )
+        # The FIRST image of each color group (general images are one group)
+        # becomes that group's primary image.
+        seen_groups = set()
+        failed_images = 0
+        for file, color in images:
+            try:
+                ProductImage.objects.create(
+                    product=product,
+                    image=file,
+                    color=color,
+                    is_primary=color not in seen_groups,
+                )
+                seen_groups.add(color)
+            except Exception:
+                failed_images += 1
+                logging.getLogger(__name__).exception(
+                    "product image upload failed on create (product %s)", product.id
+                )
 
         log_admin_action(
             store=product.store,
@@ -302,10 +420,14 @@ class ProductViewSet(viewsets.ModelViewSet):
             context={"request": request},
         )
 
-        return Response(
-            response_serializer.data,
-            status=status.HTTP_201_CREATED,
-        )
+        data = dict(response_serializer.data)
+        if failed_images:
+            data["image_errors"] = (
+                f"{failed_images} image(s) could not be uploaded. "
+                "The product was created; add them again from the edit page."
+            )
+
+        return Response(data, status=status.HTTP_201_CREATED)
 
     # FIX (Frontend Bug Report — Audit Logs, Sep 2026): this is the method
     # ModelViewSet.update() actually calls — the "update" method defined
