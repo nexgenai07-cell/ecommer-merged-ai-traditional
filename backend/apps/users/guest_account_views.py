@@ -16,10 +16,20 @@
 #
 # Setting the password proves the email belongs to the customer, so the
 # account becomes VERIFIED.
+#
+# UPDATED (v5.34 - auto-login): after the password is saved the SAME response
+# logs the customer in (tokens + session row + cart/wishlist merge), exactly
+# like API 2 Login. Tokens are issued only after a valid token AND a valid
+# password; every error response carries no tokens. When the account has
+# 2FA enabled no tokens are issued ("auto_login": false) and the frontend
+# sends the customer to the Login page. Optional: header X-Cart-Session
+# (cart + wishlist merge) and body field remember_me (refresh lifetime, same
+# values as LoginView).
 # The token is Django's password-reset token: it stops working as soon as
 # the password changes (single use) and expires with PASSWORD_RESET_TIMEOUT.
 
 import logging
+from datetime import timedelta
 
 from django.contrib.auth.password_validation import validate_password
 from django.contrib.auth.tokens import default_token_generator
@@ -31,9 +41,18 @@ from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import User
+from rest_framework_simplejwt.tokens import RefreshToken
+
+from .models import TwoFactorAuth, User
+from .serializers import UserProfileSerializer
 
 logger = logging.getLogger(__name__)
+
+
+def _as_bool(value):
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
 
 
 class GuestSetPasswordView(APIView):
@@ -75,14 +94,51 @@ class GuestSetPasswordView(APIView):
         if errors:
             return Response(errors, status=status.HTTP_400_BAD_REQUEST)
 
+        remember_me = _as_bool(request.data.get("remember_me", False))
+
+        # 1. set the password + verify the email. This also makes the emailed
+        #    token useless (Django's token depends on the password hash), so
+        #    it cannot be used a second time.
         user.set_password(password)
         user.email_verified = True
         user.save(update_fields=["password", "email_verified"])
 
+        # 2. 2FA accounts are not logged in automatically.
+        if TwoFactorAuth.objects.filter(user=user, is_enabled=True).exists():
+            return Response(
+                {
+                    "message": "Your password is set. You can now log in.",
+                    "email": user.email,
+                    "auto_login": False,
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        # 3. same steps as LoginView: refresh token, session row, cart merge
+        from .views import create_session_record  # late import (no cycle)
+        from apps.cart.views import merge_guest_cart_into_user_cart
+
+        refresh = RefreshToken.for_user(user)
+        refresh.set_exp(lifetime=timedelta(days=30 if remember_me else 7))
+        access = refresh.access_token
+
+        create_session_record(request, user, refresh, access_token=access)
+
+        try:
+            merge_guest_cart_into_user_cart(request, user)
+        except Exception:
+            # the password is already saved and the customer is logged in:
+            # a cart problem must not turn this into an error
+            logger.exception("guest-set-password: cart merge failed (user %s)", user.pk)
+
         return Response(
             {
-                "message": "Your password is set. You can now log in.",
+                "message": "Your password is set. You are now logged in.",
                 "email": user.email,
+                "auto_login": True,
+                "user": UserProfileSerializer(user).data,
+                "tokens": {"access": str(access), "refresh": str(refresh)},
+                "remember_me": remember_me,
             },
             status=status.HTTP_200_OK,
         )

@@ -4,7 +4,7 @@
 #
 # Endpoints (mounted in apps/orders/urls.py under /api/v1/orders/guest/):
 #   POST guest/checkout/             place an order without logging in
-#   POST guest/resend-set-password/  "send the link again" (password not set yet)
+#   POST guest/resend-set-password/  new set-password link (expired / banner)
 #   POST guest/order-link/           get a fresh secure order link by email
 #   POST guest/access/               exchange a secure-link token for order info
 #
@@ -21,16 +21,19 @@
 #      link. Setting the password verifies the account (see
 #      apps/users/guest_account_views.py).
 #
-# Rules from the order-flow PDF
-#   * Email already belongs to a real / verified account -> 409
-#     login_required ("Please log in"). The cart is kept; after login the
-#     normal cart merge brings it back.
-#   * Email belongs to a guest account that placed an order but never set a
-#     password -> 409 password_not_set ("send the link again"). Switch off
-#     with settings.GUEST_REQUIRE_PASSWORD_BEFORE_REORDER = False.
-#   * Deactivated account -> 403 account_deactivated (frontend shows a
-#     Reactivate button -> existing /users/reactivate-request/).
-#   * Guest "Place Order" is rate limited (per IP, per email, per phone).
+# Rules (backend change request v5.34 - guest checkout never blocked)
+#   * The order is placed for EVERY email. The account state only decides what
+#     may be saved on the account and which links are emailed:
+#       - no account               -> account created, order link + set-password link
+#       - no password, not Google  -> order placed, EMPTY fields filled only,
+#                                     order link + set-password link
+#       - password or Google       -> order placed, account untouched,
+#                                     order link only (no set-password link)
+#   * Deactivated account -> 403 account_deactivated, store-blocked / disabled
+#     account -> 403 account_unavailable (as before).
+#   * The old 409 password_not_set and 409 login_required are GONE.
+#   * Guest "Place Order" is rate limited: 20 per IP and 5 per email per hour
+#     (plus the existing per-phone limit).
 #
 # This file adds NO restriction about unpaid orders - a customer may place a
 # new order while an earlier one still waits for its payment proof.
@@ -71,9 +74,9 @@ from .idempotency import idempotent
 logger = logging.getLogger(__name__)
 
 HOUR = 3600
-REQUIRE_PASSWORD_BEFORE_REORDER = getattr(
-    settings, "GUEST_REQUIRE_PASSWORD_BEFORE_REORDER", True
-)
+GUEST_ORDERS_PER_EMAIL_PER_HOUR = 5
+GUEST_ORDERS_PER_IP_PER_HOUR = 20
+GUEST_ORDERS_PER_PHONE_PER_HOUR = 6
 
 
 # ----------------------------------------------------------------------
@@ -98,6 +101,14 @@ def is_guest_account(user):
     """An account the system created for a guest: no password yet and the
     email was never proven."""
     return (not user.has_usable_password()) and (not user.email_verified)
+
+
+def account_has_credentials(user):
+    """True when the account has a password OR a Google sign-in (a Google
+    account has no usable password but its email is verified). Such an
+    account is never changed by a guest order and never gets a
+    set-password link."""
+    return user.has_usable_password() or bool(user.email_verified)
 
 
 def _too_many():
@@ -260,7 +271,9 @@ class GuestCheckoutView(APIView):
     Success (201): the normal order response plus
         order_access_token   put in the X-Order-Token header on later calls
         order_access_url     the secure link the customer was emailed
-        guest_account        {email, password_set: false, verified: false}
+        guest_account        {email, password_set, verified} - the REAL state of
+                             the account (password_set is true for a password
+                             or Google account)
     Field errors come back as {"field": ["message"]} so the frontend can show
     them under the right input; business errors as {"error", "code"}.
     """
@@ -273,7 +286,7 @@ class GuestCheckoutView(APIView):
     @idempotent
     def post(self, request):
         ip = client_ip(request)
-        if rate_limited("guest_checkout_ip", ip, 20, HOUR):
+        if rate_limited("guest_checkout_ip", ip, GUEST_ORDERS_PER_IP_PER_HOUR, HOUR):
             return _too_many()
 
         raw = _plain_data(request)
@@ -291,8 +304,14 @@ class GuestCheckoutView(APIView):
         elif len(name) > 100:
             errors["name"] = ["Name is too long."]
 
+        # address_id is removed on purpose: a guest has no address book, and
+        # the email may belong to an existing account - without this a guest
+        # could send that account's saved address id and get the saved
+        # address back in the order response.
         checkout_data = {
-            k: v for k, v in raw.items() if k not in ("email", "name", "email_confirmed")
+            k: v
+            for k, v in raw.items()
+            if k not in ("email", "name", "email_confirmed", "address_id")
         }
         serializer = CheckoutSerializer(data=checkout_data)
         if not serializer.is_valid():
@@ -322,8 +341,10 @@ class GuestCheckoutView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        if rate_limited("guest_checkout_email", email, 6, HOUR) or rate_limited(
-            "guest_checkout_phone", phone[-10:], 6, HOUR
+        if rate_limited(
+            "guest_checkout_email", email, GUEST_ORDERS_PER_EMAIL_PER_HOUR, HOUR
+        ) or rate_limited(
+            "guest_checkout_phone", phone[-10:], GUEST_ORDERS_PER_PHONE_PER_HOUR, HOUR
         ):
             return _too_many()
 
@@ -347,18 +368,24 @@ class GuestCheckoutView(APIView):
                 if user is None or blocked is not None:
                     return blocked or _too_many()
 
-        if not created_now:
-            # Reused guest account that has no order yet (a retry after a
-            # stock / price message): keep the latest name and phone.
+        if not created_now and not account_has_credentials(user):
+            # Earlier guest account (no password, not Google): FILL EMPTY
+            # FIELDS ONLY. A field that already has a value is never
+            # overwritten. An account with a password or Google sign-in is
+            # never touched at all.
             changed = []
-            if user.name != name:
+            if not (user.name or "").strip():
                 user.name = name
                 changed.append("name")
-            if user.phone != phone:
+            if not (user.phone or "").strip():
                 user.phone = phone
                 changed.append("phone")
             if changed:
-                user.save(update_fields=changed)
+                try:
+                    user.save(update_fields=changed)
+                except IntegrityError:
+                    # phone already used by another account: leave it empty
+                    logger.warning("guest checkout: could not fill %s", changed)
 
         # ---- hand over to the normal checkout --------------------------
         is_buy_now = bool(validated.get("buy_now_product_id"))
@@ -415,27 +442,16 @@ class GuestCheckoutView(APIView):
                 },
                 status=status.HTTP_403_FORBIDDEN,
             )
-        if user.role != "customer" or user.has_usable_password() or user.email_verified:
+        if user.role != "customer":
+            # staff / admin emails cannot be used for guest orders
             return Response(
                 {
-                    "error": "An account with this email already exists. Please log in to continue.",
-                    "code": "login_required",
-                    "login_hint": "password" if user.has_usable_password() else "google",
+                    "error": "This account is not available. Please contact support.",
+                    "code": "account_unavailable",
                 },
-                status=status.HTTP_409_CONFLICT,
+                status=status.HTTP_403_FORBIDDEN,
             )
-        if REQUIRE_PASSWORD_BEFORE_REORDER and Order.objects.filter(customer__user=user).exists():
-            return Response(
-                {
-                    "error": (
-                        "You already placed an order with this email but have not set "
-                        "your password yet. Use the link we emailed you, or ask for it again."
-                    ),
-                    "code": "password_not_set",
-                    "resend_link_available": True,
-                },
-                status=status.HTTP_409_CONFLICT,
-            )
+        # No 409 any more: every other account state is allowed to order.
         return None
 
     @staticmethod
@@ -467,12 +483,19 @@ class GuestCheckoutView(APIView):
         order = Order.objects.select_related("customer__user", "store").get(
             order_number=response.data["order_number"]
         )
+        has_credentials = account_has_credentials(user)
 
         # after the response: not needed until the customer sets a password
         def save_address():
-            # The delivery address goes into the (new) account's address book,
-            # as the default, so it is there after the customer sets a password.
+            # The delivery address goes into the address book as the default,
+            # ONLY for an account with no password / Google sign-in and ONLY
+            # when it has no default address yet (fill empty, never overwrite).
+            # An account with a password or Google sign-in is never changed.
             try:
+                if has_credentials:
+                    return
+                if Address.objects.filter(customer=order.customer, is_default=True).exists():
+                    return
                 Address.objects.get_or_create(
                     customer=order.customer,
                     shipping_address=order.shipping_address,
@@ -481,9 +504,7 @@ class GuestCheckoutView(APIView):
                         "label": "Home",
                         "postal_code": order.postal_code or None,
                         "phone": phone,
-                        "is_default": not Address.objects.filter(
-                            customer=order.customer, is_default=True
-                        ).exists(),
+                        "is_default": True,
                     },
                 )
             except Exception:
@@ -506,21 +527,24 @@ class GuestCheckoutView(APIView):
         response.data["order_access_url"] = order_link
         response.data["guest_account"] = {
             "email": user.email,
-            "password_set": user.has_usable_password(),
-            "verified": user.email_verified,
+            "password_set": has_credentials,
+            "verified": bool(user.email_verified),
         }
         return response
 
 
 # ----------------------------------------------------------------------
-# "send the link again" (password not set yet)
+# "send the link again" (expired link / order-page banner)
 # ----------------------------------------------------------------------
 class GuestResendSetPasswordView(APIView):
     """POST /api/v1/orders/guest/resend-set-password/   body: {email}
 
     Sends the Set Password link (and the secure link of the guest's recent
-    orders) again. Always answers the same way, so it cannot be used to
-    find out which emails have accounts."""
+    orders) again. Used when an emailed set-password link has expired, and
+    from the "Set a password" banner on the order page. An account that
+    already has a password or Google sign-in gets NO email. Always answers
+    the same way, so it cannot be used to find out which emails have
+    accounts."""
 
     permission_classes = [permissions.AllowAny]
     authentication_classes = []
