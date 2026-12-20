@@ -7,6 +7,7 @@ from rest_framework import serializers
 from .models import Customer, Order, OrderItem, OrderStatusHistory, Payment
 from .locations import check_city_province
 from .phone_utils import PHONE_ERROR, is_valid_local_phone, to_local_phone
+from .guest_access import is_order_link_request, mask_email, mask_phone
 
 # Pakistan Post uses 5-digit postal codes. Field stays optional (B18) —
 # this only runs when the customer actually typed something in.
@@ -681,6 +682,29 @@ class OrderDetailSerializer(serializers.ModelSerializer):
             # always show the identical number for the same order.
             "phone": _resolve_order_phone(obj),
         }
+
+    # NEW (Dec 2026 - Phase 2, exposure hardening): an order opened with a
+    # secure LINK (X-Order-Token, no login) is a bearer-token view, so it
+    # gets the minimum: no staff-only fields, and phone / e-mail masked.
+    # A logged-in owner or an admin (request.auth is not an order link)
+    # gets exactly the same full response as before.
+    LINK_HIDDEN_FIELDS = ("allowed_next_statuses", "can_admin_cancel")
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not is_order_link_request(self.context.get("request")):
+            return data
+
+        for key in self.LINK_HIDDEN_FIELDS:
+            data.pop(key, None)
+        for key in ("contact_phone", "alternative_phone"):
+            if key in data:
+                data[key] = mask_phone(data[key])
+        customer = data.get("customer")
+        if isinstance(customer, dict):
+            customer["email"] = mask_email(customer.get("email"))
+            customer["phone"] = mask_phone(customer.get("phone"))
+        return data
 
 
 # ============================================================

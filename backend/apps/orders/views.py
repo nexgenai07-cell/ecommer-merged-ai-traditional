@@ -63,7 +63,7 @@ from apps.products.services import (
 from apps.stores.models import Store
 from apps.users.permissions import IsAdmin, IsCustomer
 from rest_framework_simplejwt.authentication import JWTAuthentication
-from .guest_access import OrderLinkAuthentication, OrderLinkScope
+from .guest_access import ORDER_LINK_AUTHENTICATION, OrderLinkScope
 from apps.users.phone_validation import same_phone
 from .phone_utils import to_local_phone
 from .idempotency import attach_order, idempotent
@@ -1788,7 +1788,7 @@ class OrderDetailView(generics.RetrieveAPIView):
     serializer_class = OrderDetailSerializer
     # NEW (Dec 2026 - guest checkout): a guest can also reach this with the
     # secure order link (X-Order-Token) - for THIS order only.
-    authentication_classes = [JWTAuthentication, OrderLinkAuthentication]
+    authentication_classes = ORDER_LINK_AUTHENTICATION
     permission_classes = [permissions.IsAuthenticated, OrderLinkScope]
     order_link_allowed = True
     lookup_field = "order_number"
@@ -1814,7 +1814,7 @@ class OrderCancelView(APIView):
     """PUT /api/v1/orders/{order_number}/cancel/"""
     # NEW (Dec 2026 - guest checkout): a guest can also reach this with the
     # secure order link (X-Order-Token) - for THIS order only.
-    authentication_classes = [JWTAuthentication, OrderLinkAuthentication]
+    authentication_classes = ORDER_LINK_AUTHENTICATION
     permission_classes = [permissions.IsAuthenticated, OrderLinkScope]
     order_link_allowed = True
 
@@ -1925,14 +1925,18 @@ class OrderCancelView(APIView):
         if was_paid:
             notify_refund_started(order, request.user, "your cancelled order")
 
-        return Response(OrderDetailSerializer(order).data)
+        # FIX (Dec 2026 - Phase 2): pass the request so a caller who opened this
+        # order with the secure link gets the same masked / minimal response
+        # as API 57 (a plain OrderDetailSerializer(order) has no request and
+        # would return the phone, e-mail and admin fields in full).
+        return Response(OrderDetailSerializer(order, context={"request": request}).data)
 
 # Returns tracking information for an order.
 class OrderTrackView(APIView):
     """GET /api/v1/orders/{order_number}/track/"""
     # NEW (Dec 2026 - guest checkout): a guest can also reach this with the
     # secure order link (X-Order-Token) - for THIS order only.
-    authentication_classes = [JWTAuthentication, OrderLinkAuthentication]
+    authentication_classes = ORDER_LINK_AUTHENTICATION
     permission_classes = [permissions.IsAuthenticated, OrderLinkScope]
     order_link_allowed = True
 

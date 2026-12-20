@@ -33,7 +33,7 @@ from apps.ai.audit import log_manual_admin_action as log_admin_action
 from apps.notifications.live_events import PUBLIC_GROUP, push
 from apps.users.permissions import IsAdmin
 
-from apps.orders.guest_access import OrderLinkAuthentication, OrderLinkScope
+from apps.orders.guest_access import ORDER_LINK_AUTHENTICATION, OrderLinkScope
 
 from .models import PaymentAccount
 from .qr_image_views import _get_store, _qr_payload
@@ -300,7 +300,7 @@ class StorePaymentAccountsView(APIView):
     """
     # NEW (Dec 2026 - guest checkout): a guest can also reach this with the
     # secure order link (X-Order-Token) - for THIS order only.
-    authentication_classes = [JWTAuthentication, OrderLinkAuthentication]
+    authentication_classes = ORDER_LINK_AUTHENTICATION
     permission_classes = [permissions.IsAuthenticated, OrderLinkScope]
     order_link_allowed = True
     order_link_public = True
