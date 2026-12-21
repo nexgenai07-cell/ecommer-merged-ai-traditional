@@ -27,6 +27,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         from apps.orders.models import Order
+        from apps.orders.net_revenue import net_spent, sold_count
         from apps.stores.models import Store
         from apps.notifications.utils import notify_store_admins
 
@@ -36,11 +37,12 @@ class Command(BaseCommand):
         is_monday = now.weekday() == 0  # Monday
 
         def period_stats(store, start, end):
-            agg = Order.objects.filter(
+            # UPDATED (Dec 2026 - partial return fix): same rule as the
+            # dashboards (apps/orders/net_revenue.py).
+            orders_qs = Order.objects.filter(
                 store=store, created_at__gte=start, created_at__lt=end,
-                status__in=Order.REVENUE_STATUSES,
-            ).aggregate(revenue=Sum("total_amount"), orders=Count("id"))
-            return agg["orders"] or 0, agg["revenue"] or 0
+            )
+            return sold_count(orders_qs), net_spent(orders_qs)
 
         sent = 0
         for store in Store.objects.all():

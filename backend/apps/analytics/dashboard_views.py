@@ -28,6 +28,14 @@ from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 
 from apps.orders.models import Order, OrderItem, Customer
+# NEW (Dec 2026 - partial return fix): one shared rule for what still counts
+# after a return — see apps/orders/net_revenue.py.
+from apps.orders.net_revenue import (
+    sold_orders,
+    item_net_qty_expr,
+    customer_total_orders_expr,
+    customer_total_spent_expr,
+)
 from apps.orders.customer_contact import resolve_customer_name, resolve_customer_phone
 from apps.products.models import Product, Discount, Review
 from apps.social.models import SocialPost
@@ -112,10 +120,11 @@ def filter_orders_by_status(qs, status_param):
     # used. "sold" now excludes it here too, same as every other
     # REVENUE_STATUSES-based total (dashboard, customer list, customer
     # stats).
+    # UPDATED (Dec 2026 - partial return fix): a FULL return still leaves
+    # "sold"; a PARTIAL return stays in it (only the returned units are
+    # taken out — see concept_aggregates(net=True) and net_revenue.py).
     if status_param == "sold":
-        return qs.filter(status__in=Order.REVENUE_STATUSES).exclude(
-            payment__status__in=["refund_pending", "refunded"]
-        )
+        return sold_orders(qs)
     if status_param == "cancelled":
         return qs.filter(status="cancelled").exclude(payment__status__in=["refund_pending", "refunded"])
     # UPDATED (Bug fix, Sep 2026): "refunded" used to require
@@ -134,9 +143,19 @@ def filter_orders_by_status(qs, status_param):
     if status_param in valid_statuses:
         return qs.filter(status=status_param)
 
-    return qs.filter(status__in=Order.REVENUE_STATUSES).exclude(
-        payment__status__in=["refund_pending", "refunded"]
-    )
+    return sold_orders(qs)
+
+
+def status_uses_net(status_param):
+    """NEW (Dec 2026 - partial return fix): True when filter_orders_by_status()
+    resolves to the "sold" bucket (also its fallback for an unknown value).
+    Only then are returned units taken out of revenue / cost / units; the
+    cancelled / refunded / all / exact-status views keep showing the full
+    items, exactly as before."""
+    sp = (status_param or "sold").lower()
+    if sp in ("cancelled", "refunded", "all"):
+        return False
+    return sp not in {choice[0] for choice in Order.STATUS_CHOICES}
 
 
 def format_phone_for_csv(phone):
@@ -250,27 +269,48 @@ ITEM_HAS_COST = (
     | Q(product__purchase_price__isnull=False)
 )
 
+# NEW (Dec 2026 - partial return fix): quantity still sold = quantity minus
+# the units of this item that sit in an APPROVED return. Revenue, cost and
+# units of the "sold" reports use it, so a partial return removes only the
+# returned items (their price AND their cost), not the whole order.
+ITEM_NET_QTY = item_net_qty_expr()
 
-def concept_aggregates(include_orders=False):
+
+def _item_exprs(net):
+    """(quantity, revenue, cost) expressions — net of returns when net=True."""
+    if not net:
+        return F("quantity"), ITEM_REVENUE_EXPR, ITEM_COST_EXPR
+    return (
+        ITEM_NET_QTY,
+        ExpressionWrapper(F("price") * ITEM_NET_QTY, output_field=MONEY_FIELD),
+        ExpressionWrapper(ITEM_UNIT_COST * ITEM_NET_QTY, output_field=MONEY_FIELD),
+    )
+
+
+def concept_aggregates(include_orders=False, net=True):
     """Aggregate expressions to run on an OrderItem queryset (either
-    .aggregate() for totals, or .values(bucket).annotate() per period)."""
+    .aggregate() for totals, or .values(bucket).annotate() per period).
+
+    UPDATED (Dec 2026 - partial return fix): net=True (default) takes the
+    units of approved returns out of revenue, cost and units."""
+    qty, revenue_expr, cost_expr = _item_exprs(net)
     aggs = {
         "total_revenue": Coalesce(
-            Sum(ITEM_REVENUE_EXPR), Value(0), output_field=MONEY_FIELD
+            Sum(revenue_expr), Value(0), output_field=MONEY_FIELD
         ),
         "total_cost": Coalesce(
-            Sum(ITEM_COST_EXPR, filter=ITEM_HAS_COST),
+            Sum(cost_expr, filter=ITEM_HAS_COST),
             Value(0), output_field=MONEY_FIELD,
         ),
         # revenue / units of ONLY the items whose cost is known — profit,
         # margin and per-unit cost are calculated on these so a missing
         # cost never inflates profit.
         "costed_revenue": Coalesce(
-            Sum(ITEM_REVENUE_EXPR, filter=ITEM_HAS_COST),
+            Sum(revenue_expr, filter=ITEM_HAS_COST),
             Value(0), output_field=MONEY_FIELD,
         ),
-        "units_sold": Coalesce(Sum("quantity"), 0),
-        "costed_units": Coalesce(Sum("quantity", filter=ITEM_HAS_COST), 0),
+        "units_sold": Coalesce(Sum(qty), 0),
+        "costed_units": Coalesce(Sum(qty, filter=ITEM_HAS_COST), 0),
         "items_missing_cost": Count("id", filter=~ITEM_HAS_COST),
     }
     if include_orders:
@@ -315,10 +355,13 @@ def build_concept_metrics(row):
     }
 
 
-def annotate_order_concepts(qs):
+def annotate_order_concepts(qs, net=True):
     """Per-ORDER version of the same sums (scalar subqueries, so there's
     no join fan-out) — used by the Sales/Revenue CSV exports, which are
-    one row per order."""
+    one row per order. net=True: returned units taken out (see
+    concept_aggregates)."""
+    qty, revenue_expr, cost_expr = _item_exprs(net)
+
     def _sub(expr, output_field, item_filter=None):
         items = OrderItem.objects.filter(order=OuterRef("pk"))
         if item_filter is not None:
@@ -333,11 +376,11 @@ def annotate_order_concepts(qs):
         )
 
     return qs.annotate(
-        total_revenue=_sub(ITEM_REVENUE_EXPR, MONEY_FIELD),
-        total_cost=_sub(ITEM_COST_EXPR, MONEY_FIELD, ITEM_HAS_COST),
-        costed_revenue=_sub(ITEM_REVENUE_EXPR, MONEY_FIELD, ITEM_HAS_COST),
-        units_sold=_sub("quantity", IntegerField()),
-        costed_units=_sub("quantity", IntegerField(), ITEM_HAS_COST),
+        total_revenue=_sub(revenue_expr, MONEY_FIELD),
+        total_cost=_sub(cost_expr, MONEY_FIELD, ITEM_HAS_COST),
+        costed_revenue=_sub(revenue_expr, MONEY_FIELD, ITEM_HAS_COST),
+        units_sold=_sub(qty, IntegerField()),
+        costed_units=_sub(qty, IntegerField(), ITEM_HAS_COST),
     )
 
 
@@ -357,7 +400,7 @@ class DashboardView(APIView):
         # UPDATED (Sep 2026 — profit concepts): key bumped to _v2 so a response
         # cached under the old revenue definition / old shape isn't served
         # for up to 5 minutes right after this ships.
-        cache_key = 'analytics_dashboard_v2'
+        cache_key = 'analytics_dashboard_v3'  # v3 (Dec 2026): partial-return rule
         cached = cache.get(cache_key)
         if cached:
             return Response(cached)
@@ -376,9 +419,10 @@ class DashboardView(APIView):
         # dashboard, CSV export) so every 'revenue'/'total_spent' number agrees.
         # UPDATED (Bug fix, Sep 2026): see filter_orders_by_status() above
         # for why payment__status="refunded" must also be excluded here.
-        delivered_orders = Order.objects.filter(
-            status__in=Order.REVENUE_STATUSES
-        ).exclude(payment__status__in=["refund_pending", "refunded"])
+        # UPDATED (Dec 2026 - partial return fix): a PARTIAL return keeps
+        # the order here; its returned units are taken out of revenue and
+        # cost below (items_revenue / concept_aggregates are net of returns).
+        delivered_orders = sold_orders(Order.objects.all())
 
 
         # UPDATED (Sep 2026 — profit/markup/margin concepts): revenue is
@@ -389,7 +433,9 @@ class DashboardView(APIView):
         # concept_aggregates() / build_concept_metrics() near the top.
         def items_revenue(orders):
             return OrderItem.objects.filter(order__in=orders).aggregate(
-                t=Coalesce(Sum(ITEM_REVENUE_EXPR), Value(0), output_field=MONEY_FIELD)
+                t=Coalesce(
+                    Sum(_item_exprs(True)[1]), Value(0), output_field=MONEY_FIELD
+                )
             )['t'] or 0
 
         concept_totals = build_concept_metrics(
@@ -501,7 +547,7 @@ class SalesReportView(APIView):
     of concepts — total_cost (COGS), gross_profit / total_markup,
     markup_per_unit, markup_percent, profit_percent, profit_margin_percent,
     avg_selling_price_per_unit, avg_cost_per_unit (see the shared helpers
-    concept_aggregates() / build_concept_metrics() above for the exact
+    concept_aggregates(net=net) / build_concept_metrics() above for the exact
     formulas). Existing keys (date, total_orders, total_revenue,
     total_units) are unchanged in name and position; new keys were only
     ADDED. NOTE: total_revenue is now product sales only (excludes
@@ -512,6 +558,7 @@ class SalesReportView(APIView):
 
     def get(self, request):
         start_date, end_date, period = parse_date_range(request)
+        net = status_uses_net(request.query_params.get("status"))
 
         # FIX (Sep 2026 — Sales/Revenue Report vs Export mismatch): status
         # is now a real, explicit filter (?status=sold|cancelled|refunded|
@@ -528,7 +575,7 @@ class SalesReportView(APIView):
         rows = (
             items_qs.annotate(bucket=trunc_fn("order__created_at"))
             .values("bucket")
-            .annotate(**concept_aggregates(include_orders=True))
+            .annotate(**concept_aggregates(include_orders=True, net=net))
             .order_by("bucket")
         )
 
@@ -557,7 +604,7 @@ class SalesReportView(APIView):
                 }
             )
 
-        totals = items_qs.aggregate(**concept_aggregates(include_orders=True))
+        totals = items_qs.aggregate(**concept_aggregates(include_orders=True, net=net))
         summary = {
             "total_orders": totals["total_orders"],
             **build_concept_metrics(totals),
@@ -587,6 +634,7 @@ class RevenueReportView(APIView):
 
     def get(self, request):
         start_date, end_date, period = parse_date_range(request)
+        net = status_uses_net(request.query_params.get("status"))
 
         orders_qs = filter_orders_by_date(
             filter_orders_by_status(Order.objects.all(), request.query_params.get("status")),
@@ -600,7 +648,7 @@ class RevenueReportView(APIView):
         rows = (
             items_qs.annotate(period_bucket=trunc_fn("order__created_at"))
             .values("period_bucket")
-            .annotate(**concept_aggregates())
+            .annotate(**concept_aggregates(net=net))
             .order_by("period_bucket")
         )
 
@@ -626,7 +674,7 @@ class RevenueReportView(APIView):
                 }
             )
 
-        summary = build_concept_metrics(items_qs.aggregate(**concept_aggregates()))
+        summary = build_concept_metrics(items_qs.aggregate(**concept_aggregates(net=net)))
 
         return Response(
             {
@@ -648,7 +696,7 @@ class ProfitReportView(APIView):
       units_sold, avg_selling_price_per_unit, avg_cost_per_unit,
       total_revenue, total_cost (COGS), markup_per_unit, total_markup,
       gross_profit, markup_percent, profit_percent, profit_margin_percent
-    (formulas: see concept_aggregates() / build_concept_metrics()).
+    (formulas: see concept_aggregates(net=net) / build_concept_metrics()).
 
     Built from actual OrderItem rows, so an order keeps the selling price
     (`price`) and cost (`unit_cost`) it was placed at.
@@ -662,6 +710,7 @@ class ProfitReportView(APIView):
 
     def get(self, request):
         start_date, end_date, period = parse_date_range(request)
+        net = status_uses_net(request.query_params.get("status"))
 
         orders_qs = filter_orders_by_date(
             filter_orders_by_status(Order.objects.all(), request.query_params.get("status")),
@@ -670,7 +719,7 @@ class ProfitReportView(APIView):
         )
         items_qs = OrderItem.objects.filter(order__in=orders_qs)
 
-        totals = items_qs.aggregate(**concept_aggregates(include_orders=True))
+        totals = items_qs.aggregate(**concept_aggregates(include_orders=True, net=net))
         order_money = orders_qs.aggregate(
             discounts_given=Coalesce(
                 Sum("discount_amount"), Value(0), output_field=MONEY_FIELD
@@ -687,7 +736,8 @@ class ProfitReportView(APIView):
             sale_discounts_given=Coalesce(
                 Sum(
                     ExpressionWrapper(
-                        (F("original_unit_price") - F("price")) * F("quantity"),
+                        (F("original_unit_price") - F("price"))
+                        * (ITEM_NET_QTY if net else F("quantity")),
                         output_field=MONEY_FIELD,
                     )
                 ),
@@ -707,7 +757,7 @@ class ProfitReportView(APIView):
         rows = (
             items_qs.annotate(bucket=trunc_fn("order__created_at"))
             .values("bucket")
-            .annotate(**concept_aggregates(include_orders=True))
+            .annotate(**concept_aggregates(include_orders=True, net=net))
             .order_by("bucket")
         )
 
@@ -834,9 +884,10 @@ class BestSellersView(generics.GenericAPIView):
         # FIX (Sep 2026 — Total Spent / Revenue consistency): see DashboardView above.
         # UPDATED (Bug fix, Sep 2026): also excludes returned/refunded
         # orders — see filter_orders_by_status() above.
-        qs = OrderItem.objects.filter(
-            order__status__in=Order.REVENUE_STATUSES
-        ).exclude(order__payment__status__in=["refund_pending", "refunded"])
+        # UPDATED (Dec 2026 - partial return fix): partial-return orders
+        # stay in; returned units are taken out of total_sold / revenue /
+        # cost (ITEM_NET_QTY, concept_aggregates(net=True)).
+        qs = OrderItem.objects.filter(order__in=sold_orders())
 
 
         if start_date:
@@ -862,7 +913,7 @@ class BestSellersView(generics.GenericAPIView):
         qs = (
             qs.values("product_id", "product_name")
               .annotate(
-                  total_sold=Sum("quantity"),
+                  total_sold=Sum(ITEM_NET_QTY),
                   **concept_aggregates(),
               )
               .order_by(*self.ORDERING_MAP[ordering])
@@ -912,10 +963,9 @@ class LowPerformingProductsView(generics.GenericAPIView):
         # UPDATED (Bug fix, Sep 2026): also excludes returned/refunded
         # orders — see filter_orders_by_status() above.
         sold_product_ids = (
-            OrderItem.objects.filter(order__status__in=Order.REVENUE_STATUSES)
-            .exclude(order__payment__status__in=["refund_pending", "refunded"])
+            OrderItem.objects.filter(order__in=sold_orders())
             .values('product_id')
-            .annotate(total_sold=Sum('quantity'))
+            .annotate(total_sold=Sum(ITEM_NET_QTY))
         )
         sold_map = {row['product_id']: row['total_sold'] for row in sold_product_ids}
 
@@ -1362,7 +1412,7 @@ class AnalyticsExportView(APIView):
     # is what the customer actually paid (items - discount + shipping),
     # kept so the file still reconciles with payments; the concept
     # columns are product sales only.
-    def _write_order_concept_rows(self, writer, qs, include_units):
+    def _write_order_concept_rows(self, writer, qs, include_units, net=True):
         def blank(v):
             return '' if v is None else v
 
@@ -1376,7 +1426,7 @@ class AnalyticsExportView(APIView):
         ]
         writer.writerow(header)
 
-        for order in annotate_order_concepts(qs).select_related('customer'):
+        for order in annotate_order_concepts(qs, net=net).select_related('customer'):
             m = build_concept_metrics({
                 'total_revenue': order.total_revenue,
                 'total_cost': order.total_cost,
@@ -1404,14 +1454,18 @@ class AnalyticsExportView(APIView):
         # margin %) instead of just Total Amount.
         qs = filter_orders_by_status(Order.objects.all(), status_param)
         qs = filter_orders_by_date(qs, start_date, end_date)
-        self._write_order_concept_rows(writer, qs, include_units=True)
+        self._write_order_concept_rows(
+            writer, qs, include_units=True, net=status_uses_net(status_param)
+        )
 
     def _export_revenue(self, writer, start_date, end_date, status_param=None):
         # Same status filter as RevenueReportView (defaults to "sold").
         # UPDATED (Sep 2026 — profit concepts): see _export_sales above.
         qs = filter_orders_by_status(Order.objects.all(), status_param)
         qs = filter_orders_by_date(qs, start_date, end_date)
-        self._write_order_concept_rows(writer, qs, include_units=False)
+        self._write_order_concept_rows(
+            writer, qs, include_units=False, net=status_uses_net(status_param)
+        )
 
     def _export_discounts(self, writer, start_date, end_date):
         # UPDATED (22 Sep 2026 — export filter gaps): status, discount_type,
@@ -2057,17 +2111,11 @@ class AnalyticsExportView(APIView):
         # FIX (Sep 2026 — Total Spent / Revenue consistency): see DashboardView above.
         # UPDATED (Bug fix, Sep 2026): also excludes returned/refunded
         # orders — see filter_orders_by_status() above.
-        REVENUE_Q = Q(orders__status__in=Order.REVENUE_STATUSES) & ~Q(
-            orders__payment__status__in=["refund_pending", "refunded"]
-        )
+        # UPDATED (Dec 2026 - partial return fix): same rule as
+        # AdminCustomerListView (apps/orders/net_revenue.py).
         qs = qs.annotate(
-            _total_orders=Count(
-                'orders', filter=REVENUE_Q, distinct=True,
-            ),
-            _total_spent=Coalesce(
-                Sum('orders__total_amount', filter=REVENUE_Q),
-                Value(0), output_field=DecimalField(),
-            ),
+            _total_orders=customer_total_orders_expr(),
+            _total_spent=customer_total_spent_expr(),
         )
 
         params = self.request.query_params

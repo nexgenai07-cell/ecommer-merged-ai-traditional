@@ -12,6 +12,7 @@ from apps.cart.models import CartItem, WishlistItem
 from apps.notifications.models import Notification
 from apps.returns.models import Complaint, Return
 from .models import Customer, Order
+from .net_revenue import net_spent
 
 
 class MyOrderStatsView(APIView):
@@ -57,14 +58,10 @@ class MyOrderStatsView(APIView):
         # UPDATED (Bug fix, Sep 2026): a returned order's refunded payment
         # must not count as spent either — see CustomerAdminSerializer
         # (apps/orders/customer_serializers.py) for the full rationale.
-        paid_orders = all_orders.filter(
-            status__in=Order.REVENUE_STATUSES
-        ).exclude(payment__status__in=["refund_pending", "refunded"])
-
-        total_spent = sum(
-            (order.total_amount for order in paid_orders),
-            Decimal("0.00"),
-        )
+        # UPDATED (Dec 2026 - partial return fix): a full return still drops
+        # the whole order; a partial return only takes the refunded amount
+        # off (see apps/orders/net_revenue.py).
+        total_spent = net_spent(all_orders)
 
         return Response(
             {
@@ -175,12 +172,9 @@ class MyDashboardSummaryView(APIView):
         proof_rejected = order_counts.pop("proof_rejected")
         under_review = order_counts.pop("under_review")
 
-        paid_orders = orders.filter(
-            status__in=Order.REVENUE_STATUSES
-        ).exclude(payment__status__in=["refund_pending", "refunded"])
-        total_spent = sum(
-            (o.total_amount for o in paid_orders), Decimal("0.00")
-        )
+        # UPDATED (Dec 2026 - partial return fix): same rule as
+        # MyOrderStatsView above.
+        total_spent = net_spent(orders)
         # NEW (Bug 6): a partial return refunds only the returned items, so use
         # the return's own refund_amount when the order has one.
         def _refund_value(o):

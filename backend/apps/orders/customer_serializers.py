@@ -4,6 +4,7 @@ from decimal import Decimal
 
 from rest_framework import serializers
 from .models import Customer, Order
+from .net_revenue import net_spent, sold_count
 from .customer_contact import resolve_customer_name, resolve_customer_phone
 
 
@@ -78,12 +79,10 @@ class CustomerAdminSerializer(serializers.ModelSerializer):
     # return is approved (see AdminReturnStatusUpdateView). Excluding
     # payment__status="refunded" here removes that money the same way a
     # cancelled+refunded order was already excluded via status alone.
+    # UPDATED (Dec 2026 - partial return fix): a PARTIAL return no longer
+    # removes the whole order — see apps/orders/net_revenue.py.
     def get_total_orders(self, obj):
-        return (
-            obj.orders.filter(status__in=Order.REVENUE_STATUSES)
-            .exclude(payment__status__in=["refund_pending", "refunded"])
-            .count()
-        )
+        return sold_count(obj.orders.all())
 
     # Returns total amount actually spent — only orders in
     # Order.REVENUE_STATUSES count (confirmed / shipped /
@@ -103,12 +102,8 @@ class CustomerAdminSerializer(serializers.ModelSerializer):
     # a JSON string).
     # UPDATED (Bug fix, Sep 2026): see get_total_orders above — a
     # returned order's refunded payment must not count as spent either.
+    # UPDATED (Dec 2026 - partial return fix): full return -> order is left
+    # out (as before); partial return -> only the refunded amount
+    # (Return.refund_amount) is taken off, the rest still counts as spent.
     def get_total_spent(self, obj):
-        return sum(
-            (
-                order.total_amount
-                for order in obj.orders.filter(status__in=Order.REVENUE_STATUSES)
-                .exclude(payment__status__in=["refund_pending", "refunded"])
-            ),
-            Decimal("0.00"),
-        )
+        return net_spent(obj.orders.all())

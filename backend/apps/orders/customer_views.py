@@ -6,6 +6,7 @@ from rest_framework import generics, permissions
 from django.db.models import Q, Count, Sum, Value, DecimalField
 from django.db.models.functions import Coalesce, Replace, Lower
 from .models import Customer, Order
+from .net_revenue import customer_total_orders_expr, customer_total_spent_expr
 from .customer_serializers import CustomerAdminSerializer
 from apps.users.permissions import IsAdmin
 from core.pagination import StandardResultsPagination
@@ -88,24 +89,12 @@ class AdminCustomerListView(generics.ListAPIView):
         # status="delivered" but its payment becomes "refunded" once the
         # return is approved, so that must also be excluded here for the
         # sort annotation to agree with what the serializer displays.
-        REVENUE_Q = Q(orders__status__in=Order.REVENUE_STATUSES) & ~Q(
-            orders__payment__status__in=["refund_pending", "refunded"]
-        )
-
+        # UPDATED (Dec 2026 - partial return fix): same rule as
+        # CustomerAdminSerializer (apps/orders/net_revenue.py) — a partial
+        # return only takes the refunded amount off total_spent.
         qs = qs.annotate(
-            _total_orders=Count(
-                'orders',
-                filter=REVENUE_Q,
-                distinct=True,
-            ),
-            _total_spent=Coalesce(
-                Sum(
-                    'orders__total_amount',
-                    filter=REVENUE_Q,
-                ),
-                Value(0),
-                output_field=DecimalField(),
-            ),
+            _total_orders=customer_total_orders_expr(),
+            _total_spent=customer_total_spent_expr(),
         )
 
         search = self.request.query_params.get('search')
