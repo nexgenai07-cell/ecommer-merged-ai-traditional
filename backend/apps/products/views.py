@@ -17,6 +17,7 @@ from .services import (
 )
 from .models import Product, ProductImage, ProductHistory, ProductVariant, StockMovement
 from .card_stats import annotate_card_stats
+from .search import apply_product_search
 from .image_validation import get_product_image_error
 from .recommendations import get_recommended_products
 from .pricing import PriceBook
@@ -687,24 +688,11 @@ class ProductViewSet(viewsets.ModelViewSet):
         """
         qs = self.get_queryset()
 
-        q = request.query_params.get('q')
+        # 'q' matches product name + category name, typos included
+        # (see search.py).
+        q = request.query_params.get('q', '').strip()
         if q:
-            # NEW (Frontend audit, Sep 2026): 'q' now also matches the
-            # product's category name — previously a customer typing a
-            # category name (e.g. "Shoes") into the navbar search got
-            # zero results because q only matched name/description/sku,
-            # even though the category itself exists.
-            #
-            # UPDATED (Sep 2026 — search scope change, backend request):
-            # `description` removed from this filter (SKU was already
-            # not matched here) — matching is now limited to exactly
-            # product name + category, same two fields the navbar's
-            # "Search by product name or category" placeholder promises,
-            # and the same scope the /suggestions/ dropdown already uses.
-            qs = qs.filter(
-                Q(name__icontains=q) |
-                Q(category__name__icontains=q)
-            )
+            qs = apply_product_search(qs, q)
 
         # FIX (Bug 1 / A1 / E3): 'category_id' ab sahi se padha ja raha hai,
         # aur ek se zyada values bhi accept karta h.
@@ -808,6 +796,9 @@ class ProductViewSet(viewsets.ModelViewSet):
             if ordering.lstrip('-') == 'price':
                 ordering = ordering.replace('price', price_field)
             qs = qs.order_by(ordering, 'id')
+        elif q:
+            # Exact / partial matches first, then fuzzy ones.
+            qs = qs.order_by('_match_rank', '-created_at', 'id')
 
         # FIX (Bug 2): pagination ab standard list() jaisi hi hai.
         page = self.paginate_queryset(qs)
@@ -852,19 +843,9 @@ class ProductViewSet(viewsets.ModelViewSet):
         if not q:
             return Response([])
 
-        qs = self.get_queryset().filter(
-            Q(name__icontains=q) |
-            Q(category__name__icontains=q)
-        ).distinct()
-
-        qs = qs.annotate(
-            _relevance=Case(
-                When(name__istartswith=q, then=Value(0)),
-                When(name__icontains=q, then=Value(1)),
-                default=Value(3),
-                output_field=IntegerField(),
-            )
-        ).order_by('_relevance', 'name')[:6]
+        qs = apply_product_search(self.get_queryset(), q).order_by(
+            '_match_rank', 'name'
+        )[:6]
 
         serializer = ProductListSerializer(
             qs, many=True, context=self.get_serializer_context()
@@ -983,16 +964,10 @@ class ProductViewSet(viewsets.ModelViewSet):
         # NEW (Oct 2026): card fields without a query per product.
         qs = annotate_card_stats(qs)
 
-        q = request.query_params.get('q')
+        q = request.query_params.get('q', '').strip()
         if q:
-            # FIX (Oct 2026): same scope as /products/search/ - product
-            # name + category name only - so the Products page search
-            # returns the same products whichever Status tab is picked,
-            # and the export (which uses the same scope) always matches.
-            qs = qs.filter(
-                Q(name__icontains=q) |
-                Q(category__name__icontains=q)
-            )
+            # Same matching rules as /products/search/.
+            qs = apply_product_search(qs, q)
 
         category_id_values = request.query_params.getlist('category_id')
         category_ids = []
@@ -1028,6 +1003,8 @@ class ProductViewSet(viewsets.ModelViewSet):
         ordering = request.query_params.get('ordering')
         if ordering in allowed_ordering_fields:
             qs = qs.order_by(ordering, 'id')
+        elif q:
+            qs = qs.order_by('_match_rank', '-created_at', 'id')
 
         # FIX (Cross-check, Sep 2026 — PDF Part 2 Item 5): was comparing
         # p.stock (the deprecated field, frozen since nothing updates it

@@ -498,6 +498,6 @@ GOOGLE_CLIENT_ID = os.getenv('GOOGLE_CLIENT_ID')
 # ============================================
 GROQ_API_KEY = os.getenv('GROQ_API_KEY')
 NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "")
-PORT = os.environ.get('PORT', '8000')
+PORT = os.environ.get('PORT', '8001')
 INTERNAL_API_URL = os.getenv('INTERNAL_API_URL', f'http://127.0.0.1:{PORT}')
 

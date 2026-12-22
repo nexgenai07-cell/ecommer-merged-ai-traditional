@@ -34,5 +34,5 @@ STORAGES = {
     },
 }
 
-DEBUG = False
+DEBUG = True
 DATABASES["default"]["CONN_MAX_AGE"] = 0
