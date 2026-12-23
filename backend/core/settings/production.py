@@ -1,7 +1,8 @@
 from .base import *
 import os
 
-DEBUG = True
+# Local .env me DEBUG=True likhein. Server par ye line .env me na ho to False rahega.
+DEBUG = os.getenv('DEBUG', 'False').strip().lower() == 'true'
 
 ALLOWED_HOSTS = [
     '.vercel.app',
@@ -34,5 +35,4 @@ STORAGES = {
     },
 }
 
-DEBUG = True
 DATABASES["default"]["CONN_MAX_AGE"] = 0

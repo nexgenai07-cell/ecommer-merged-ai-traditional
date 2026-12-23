@@ -1,4 +1,5 @@
 #apps/analytics/dashboard_views.py
+from zoneinfo import ZoneInfo
 import calendar
 import datetime as dt
 import re
@@ -1845,8 +1846,12 @@ class AnalyticsExportView(APIView):
         # (GET /api/v1/admin/payments/qr/), so the two can never drift
         # apart. Params: status (under_review|paid|rejected|refunded|all;
         # aliases pending/approved), search, start_date/end_date (day the
-        # proof was submitted), min_amount, max_amount, duplicate,
-        # ordering. A bad amount returns 400, same as the page.
+        # proof was submitted), start_time/end_time, account,
+        # account_method, min_amount, max_amount, duplicate, ordering.
+        # A bad amount or time returns 400, same as the page.
+        # 'Submitted At' / 'Paid At' are written in Pakistan time - the
+        # same zone the time filter uses and the wallet / bank statement
+        # shows.
         from apps.payments.customer_info import customer_name_phone
         from apps.payments.qr_filters import apply_qr_filters, base_qr_queryset
 
@@ -1854,10 +1859,19 @@ class AnalyticsExportView(APIView):
             base_qr_queryset(), self.request.query_params, start_date, end_date
         )
 
+        zone = ZoneInfo(getattr(settings, 'QR_REPORT_TIME_ZONE', 'Asia/Karachi'))
+
+        def local_time(value):
+            return value.astimezone(zone).strftime('%Y-%m-%d %H:%M:%S') if value else ''
+
+        method_names = {'easypaisa': 'Easypaisa', 'jazzcash': 'JazzCash', 'bank': 'Bank'}
+
+        # The two 'Paid To' columns are at the END so the existing columns
+        # keep their positions.
         writer.writerow([
             'Order Number', 'Customer', 'Phone', 'Amount', 'Transaction ID',
             'Status', 'Duplicate Warning', 'Rejection Count', 'Reject Reason',
-            'Submitted At', 'Paid At',
+            'Submitted At', 'Paid At', 'Paid To Method', 'Paid To Account',
         ])
         for p in qs:
             order = p.order
@@ -1879,8 +1893,10 @@ class AnalyticsExportView(APIView):
                 'Yes' if p.qr_duplicate_warning else 'No',
                 p.qr_rejection_count,
                 csv_safe_text(p.qr_reject_reason or ''),
-                p.qr_submitted_at or '',
-                p.paid_at or '',
+                local_time(p.qr_submitted_at),
+                local_time(p.paid_at),
+                method_names.get(p.paid_to_method, p.paid_to_method) or 'Not recorded',
+                csv_safe_text(p.paid_to_label or '') or 'Not recorded',
             ])
 
     def _export_whatsapp_numbers(self, writer, start_date, end_date):
