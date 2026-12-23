@@ -6,7 +6,7 @@ from .search import fuzzy_score
 class FuzzySearchTests(SimpleTestCase):
     def test_typos_match(self):
         cases = [
-            ("balon", "ballon"), ("balloon", "ballon"), ("sheos", "shoes"),
+            ("balon", "ballon"), ("balloon", "ballon"), ("sheos", "shoes"), ("sheos", "Running Shoe"),
             ("shoe", "shoes"), ("jeens", "Slim Fit Denim Jeans"),
         ]
         for q, name in cases:

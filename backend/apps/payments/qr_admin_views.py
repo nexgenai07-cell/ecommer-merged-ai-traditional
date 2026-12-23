@@ -22,6 +22,7 @@ from core.pagination import StandardResultsPagination
 
 from .qr_filters import apply_qr_filters, base_qr_queryset
 from .customer_info import customer_name_phone
+from .proofs import replacements_left, serialize_proofs
 
 
 class AdminQRPaymentListView(APIView):
@@ -50,7 +51,9 @@ class AdminQRPaymentListView(APIView):
         )
 
         paginator = StandardResultsPagination()
-        page = paginator.paginate_queryset(payments, request, view=self)
+        page = paginator.paginate_queryset(
+            payments.prefetch_related("proofs"), request, view=self
+        )
 
         results = []
         for payment in page:
@@ -80,6 +83,8 @@ class AdminQRPaymentListView(APIView):
                 "rejection_count": payment.qr_rejection_count,
                 "reject_reason": payment.qr_reject_reason or "",
                 "order_status": order.status,
+                "replacements_left": replacements_left(payment),
+                "proofs": serialize_proofs(payment),
             })
 
         return paginator.get_paginated_response(results)

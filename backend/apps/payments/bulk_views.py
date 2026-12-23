@@ -21,6 +21,7 @@
 # and releases stock), customer notification and audit log per order.
 
 from rest_framework import permissions
+from rest_framework.exceptions import ValidationError
 from rest_framework.views import APIView
 
 from apps.users.permissions import IsAdmin
@@ -35,6 +36,16 @@ from core.bulk import (
 
 from .serializers import QRRejectSerializer
 from .views import AdminQRPaymentApproveView, AdminQRPaymentRejectView
+
+
+def _parse_proof_ids(data):
+    """Optional {"proof_ids": {"<order_number>": <proof_id>}}."""
+    proof_ids = data.get("proof_ids") or {}
+    if not isinstance(proof_ids, dict):
+        raise ValidationError(
+            {"proof_ids": "Must be an object of order_number: proof_id."}
+        )
+    return proof_ids
 
 
 class AdminQRPaymentBulkApproveView(APIView):
@@ -60,13 +71,14 @@ class AdminQRPaymentBulkApproveView(APIView):
             request.data, "order_numbers", kind="str", label="order numbers"
         )
 
+        proof_ids = _parse_proof_ids(request.data)
         single_view = AdminQRPaymentApproveView()
 
         def process(order_number):
             outcome, data = call_single_view(
                 single_view.put,
                 request,
-                {},
+                {"proof_id": proof_ids.get(order_number)},
                 order_number=order_number,
             )
             if outcome == MISSING:
@@ -114,13 +126,14 @@ class AdminQRPaymentBulkRejectView(APIView):
         payload.is_valid(raise_exception=True)
         reason = payload.validated_data["reason"]
 
+        proof_ids = _parse_proof_ids(request.data)
         single_view = AdminQRPaymentRejectView()
 
         def process(order_number):
             outcome, data = call_single_view(
                 single_view.put,
                 request,
-                {"reason": reason},
+                {"reason": reason, "proof_id": proof_ids.get(order_number)},
                 order_number=order_number,
             )
             if outcome == MISSING:

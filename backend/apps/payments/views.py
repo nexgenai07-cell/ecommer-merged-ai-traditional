@@ -35,9 +35,17 @@ from apps.orders.views import (
 from apps.users.permissions import IsAdmin
 from apps.stores.models import Store
 from apps.notifications.utils import create_notification
+from apps.notifications.live_events import push, admin_store_group
 from apps.ai.audit import log_manual_admin_action as log_admin_action
 from core.pagination import StandardResultsPagination
 from .customer_info import customer_name_phone
+from .models import PaymentProof
+from .proofs import (
+    MAX_PROOF_REPLACEMENTS,
+    current_proof,
+    replacements_left,
+    serialize_proofs,
+)
 
 stripe.api_key = settings.STRIPE_SECRET_KEY
 
@@ -383,6 +391,18 @@ class QRProofUploadView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
+        # Order then payment are locked (same order as the timeout job and
+        # approve / reject), so two requests can't both act on old state.
+        with transaction.atomic():
+            order = Order.objects.select_for_update().get(pk=order.pk)
+            payment = Payment.objects.select_for_update().filter(order=order).first()
+            return self._save_proof(
+                request, order, payment, screenshot, transaction_id
+            )
+
+    def _save_proof(self, request, order, payment, screenshot, transaction_id):
+        order_number = order.order_number
+
         payment = getattr(order, "payment", None)
         if payment is None:
             return Response(
@@ -416,6 +436,12 @@ class QRProofUploadView(APIView):
         # An order that is still pending_payment with payment "rejected"
         # (rejection 1 or 2) passes this check and is treated as a
         # normal retry below.
+        if payment.status in Payment.REFUND_STATUSES:
+            return Response(
+                {"error": "This payment has been refunded or is being refunded."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         is_retry_after_rejection = (
             order.status != "cancelled" and payment.status == "rejected"
         )
@@ -510,6 +536,25 @@ class QRProofUploadView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # A new upload while under review replaces the current proof.
+        is_replacement = payment.status == "under_review"
+        old_proof = current_proof(payment)
+        replacement_number = 0
+        if is_replacement:
+            used = old_proof.replacement_number if old_proof else 0
+            if used >= MAX_PROOF_REPLACEMENTS:
+                return Response(
+                    {
+                        "error": (
+                            f"You have already replaced this payment proof "
+                            f"{MAX_PROOF_REPLACEMENTS} times. Please wait for "
+                            "it to be reviewed."
+                        )
+                    },
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            replacement_number = used + 1
+
         # ============================================================
         # Duplicate proof detection (Part 3.6)
         # ============================================================
@@ -533,6 +578,17 @@ class QRProofUploadView(APIView):
                 order__isnull=False,
             ).exclude(order=order).exists()
 
+        # Also check other orders' replaced / rejected proofs.
+        history = PaymentProof.objects.exclude(payment=payment)
+        duplicate_by_hash = (
+            duplicate_by_hash or history.filter(image_hash=file_hash).exists()
+        )
+        if transaction_id:
+            duplicate_by_transaction = (
+                duplicate_by_transaction
+                or history.filter(transaction_id=transaction_id).exists()
+            )
+
         if duplicate_by_hash or duplicate_by_transaction:
             duplicate_warning = True
 
@@ -554,11 +610,44 @@ class QRProofUploadView(APIView):
         payment.status = "under_review"
         payment.qr_screenshot_url = screenshot_url
         payment.qr_transaction_id = transaction_id or None
-        payment.qr_submitted_at = timezone.now()
+        # A replacement keeps the original submission time (queue position).
+        if not (is_replacement and payment.qr_submitted_at):
+            payment.qr_submitted_at = timezone.now()
         payment.qr_image_hash = file_hash
         payment.qr_duplicate_warning = duplicate_warning
         payment.qr_reject_reason = None  # Clear previous rejection reason
         payment.save()
+
+        payment.proofs.filter(state="current").update(state="replaced")
+        proof = PaymentProof.objects.create(
+            payment=payment,
+            screenshot_url=screenshot_url,
+            transaction_id=transaction_id or "",
+            image_hash=file_hash,
+            duplicate_warning=duplicate_warning,
+            replacement_number=replacement_number,
+        )
+
+        if is_replacement:
+            OrderStatusHistory.record(
+                order, order.status, note="Payment proof replaced by customer"
+            )
+            push(admin_store_group(order.store_id), "qr_proof_replaced", {
+                "order_id": order.id,
+                "order_number": order_number,
+                "store_id": order.store_id,
+                "proof_id": proof.id,
+                "replacements_left": MAX_PROOF_REPLACEMENTS - replacement_number,
+                "duplicate_warning": duplicate_warning,
+                "uploaded_at": proof.uploaded_at.isoformat(),
+            })
+
+        word = "replaced" if is_replacement else "submitted"
+        customer_title = f"QR Payment Proof {word.title()}"
+        customer_text = (
+            f"Your payment proof for order #{order_number} has been {word} "
+            "and is under review."
+        )
 
         # ============================================================
         # Notification to customer
@@ -566,24 +655,20 @@ class QRProofUploadView(APIView):
         create_notification(
             user=request.user,
             store=order.store,
-            title="QR Payment Proof Submitted",
-            message=f"Your payment proof for order #{order_number} has been submitted and is under review.",
+            title=customer_title,
+            message=customer_text,
             notification_type="system",
             reference_type="order",
             reference_id=order_number,
-            section="qr_payments",
         )
 
         # NEW (Sep 2026 — order status update emails)
-        threading.Thread(
+        # Sent after commit, so a rolled-back upload sends no e-mail.
+        transaction.on_commit(lambda: threading.Thread(
             target=send_order_status_email,
-            args=(
-                order,
-                "QR Payment Proof Submitted",
-                f"Your payment proof for order #{order_number} has been submitted and is under review.",
-            ),
+            args=(order, customer_title, customer_text),
             daemon=True,
-        ).start()
+        ).start())
 
         # NEW (Notification Triggers Addendum, Item 14): "New QR payment
         # proof submitted" — the store's admin must also be notified,
@@ -596,11 +681,18 @@ class QRProofUploadView(APIView):
             create_notification(
                 user=admin,
                 store=order.store,
-                title="New QR payment proof submitted",
+                title=(
+                    "QR payment proof replaced" if is_replacement
+                    else "New QR payment proof submitted"
+                ),
                 message=(
+                    f"The customer replaced the payment screenshot for order "
+                    f"{order_number}. Please review the latest one."
+                    if is_replacement else
                     f"Order {order_number} has a new payment screenshot "
                     "awaiting verification."
                 ),
+                section="qr_payments",
                 notification_type="order",
                 reference_type="order",
                 reference_id=order_number,
@@ -615,7 +707,11 @@ class QRProofUploadView(APIView):
             "payment": {
                 "status": "under_review",
                 "screenshot_url": screenshot_url,
+                "replacements_left": replacements_left(payment),
+                "proofs": serialize_proofs(payment),
             },
+            "proof_id": proof.id,
+            "replaced_previous": is_replacement,
             "duplicate_warning": duplicate_warning,
             # Kept under the same key for frontend compatibility: True
             # when this upload is a retry after an earlier rejection.
@@ -715,7 +811,7 @@ class AdminQRPaymentPendingView(APIView):
             status="under_review",
         ).select_related(
             "order", "order__customer", "order__customer__user"
-        ).order_by("qr_submitted_at")
+        ).prefetch_related("proofs").order_by("qr_submitted_at")
 
         # FIX (Cross-check, Sep 2026): this was returning every matching
         # payment in one response with count hardcoded to len(results) and
@@ -752,15 +848,46 @@ class AdminQRPaymentPendingView(APIView):
                 # directly in the review queue, not just after acting.
                 "rejection_count": payment.qr_rejection_count,
                 "order_status": order.status,
+                "replacements_left": replacements_left(payment),
+                "proofs": serialize_proofs(payment),
             })
 
         return paginator.get_paginated_response(results)
 
 
+def _lock_for_review(request, order):
+    """Call inside transaction.atomic(). Re-reads order and payment under a
+    lock and checks the optional proof_id.
+    Returns (order, payment, current_proof, error_response)."""
+    order = Order.objects.select_for_update().get(pk=order.pk)
+    payment = Payment.objects.select_for_update().get(order=order)
+
+    if payment.status != "under_review":
+        return order, payment, None, Response(
+            {"error": f"Payment status is {payment.status}, not under_review."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    proof = current_proof(payment)
+    proof_id = request.data.get("proof_id")
+    if proof_id not in (None, "") and (not proof or str(proof_id) != str(proof.id)):
+        return order, payment, proof, Response(
+            {
+                "error": (
+                    "This is no longer the current payment proof. Refresh and "
+                    "review the latest one."
+                ),
+                "current_proof_id": proof.id if proof else None,
+            },
+            status=status.HTTP_409_CONFLICT,
+        )
+    return order, payment, proof, None
+
+
 class AdminQRPaymentApproveView(APIView):
     """
     PUT /api/v1/admin/payments/qr/{order_number}/approve/
-    No body.
+    Body (optional): {"proof_id": 12} -> 409 if it is not the current proof.
     Effect:
         payment.status -> paid
         order.status -> confirmed
@@ -813,6 +940,15 @@ class AdminQRPaymentApproveView(APIView):
             )
 
         with transaction.atomic():
+            order, payment, proof, error = _lock_for_review(request, order)
+            if error:
+                return error
+            if order.status not in ("pending_payment", "on_hold"):
+                return Response(
+                    {"error": f"Order status is {order.status}, not pending_payment or on_hold."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
             # Update payment
             payment.status = "paid"
             payment.paid_at = timezone.now()
@@ -946,9 +1082,21 @@ class AdminQRPaymentRejectView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        old_order_status = order.status
-
         with transaction.atomic():
+            order, payment, proof, error = _lock_for_review(request, order)
+            if error:
+                return error
+            # Never bring a cancelled / already confirmed order back.
+            if order.status not in ("pending_payment", "on_hold"):
+                return Response(
+                    {"error": f"Order status is {order.status}, not pending_payment or on_hold."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            old_order_status = order.status
+            if proof:
+                proof.state = "rejected"
+                proof.save(update_fields=["state"])
+
             # Update payment
             payment.status = "rejected"
             payment.qr_reject_reason = reason

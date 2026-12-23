@@ -49,6 +49,9 @@ def _word_distance(term, words):
         if len(term) == 3 and len(word) == 3 and sorted(term) != sorted(word):
             continue
         distance = edit_distance(term, word)
+        # Plural typed, singular stored: "sheos" should also find "Shoe".
+        if len(term) >= 4 and term.endswith("s"):
+            distance = min(distance, edit_distance(term, word + "s"))
         if distance <= allowed and (best is None or distance < best):
             best = distance
     return best

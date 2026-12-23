@@ -1,4 +1,5 @@
 from django.db import models
+from django.utils import timezone
 
 
 class QRPaymentProof(models.Model):
@@ -89,3 +90,37 @@ class PaymentAccount(models.Model):
 
     def __str__(self):
         return f"{self.get_method_display()} - {self.account_holder_name} ({self.account_number})"
+
+
+class PaymentProof(models.Model):
+    """One uploaded QR screenshot. Rows are never overwritten or deleted by
+    the app; only "state" changes."""
+
+    STATE_CHOICES = [
+        ("current", "Current"),
+        ("replaced", "Replaced"),
+        ("rejected", "Rejected"),
+    ]
+
+    payment = models.ForeignKey(
+        "orders.Payment", on_delete=models.CASCADE, related_name="proofs",
+    )
+    screenshot_url = models.TextField()
+    transaction_id = models.CharField(max_length=255, blank=True, default="")
+    image_hash = models.CharField(max_length=64, blank=True, default="", db_index=True)
+    duplicate_warning = models.BooleanField(default=False)
+    state = models.CharField(max_length=10, choices=STATE_CHOICES, default="current")
+    # 0 = first upload of a review cycle, 1 / 2 = replacements.
+    replacement_number = models.PositiveSmallIntegerField(default=0)
+    uploaded_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        db_table = "payment_proofs"
+        ordering = ["-uploaded_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["payment"],
+                condition=models.Q(state="current"),
+                name="one_current_proof_per_payment",
+            ),
+        ]

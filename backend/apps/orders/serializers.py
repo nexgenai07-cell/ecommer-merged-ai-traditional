@@ -8,6 +8,7 @@ from .models import Customer, Order, OrderItem, OrderStatusHistory, Payment
 from .locations import check_city_province
 from .phone_utils import PHONE_ERROR, is_valid_local_phone, to_local_phone
 from .guest_access import is_order_link_request, mask_email, mask_phone
+from apps.payments.proofs import replacements_left, serialize_proofs
 
 # Pakistan Post uses 5-digit postal codes. Field stays optional (B18) —
 # this only runs when the customer actually typed something in.
@@ -262,6 +263,9 @@ class PaymentSerializer(serializers.ModelSerializer):
     #     qr_transaction_id.
     reference = serializers.SerializerMethodField()
     method_label = serializers.SerializerMethodField()
+    # QR proof history (newest first) and replacements still allowed.
+    proofs = serializers.SerializerMethodField()
+    replacements_left = serializers.SerializerMethodField()
 
     class Meta:
         model = Payment
@@ -290,6 +294,8 @@ class PaymentSerializer(serializers.ModelSerializer):
             "refund_method",
             "refund_transaction_reference",
             "screenshot_url",
+            "proofs",
+            "replacements_left",
             # FIX (12-scenario QA completeness check, Sep 2026): tracked
             # correctly on the model since Scenario 3/7, but was never
             # actually exposed anywhere an admin or customer could see it
@@ -318,6 +324,12 @@ class PaymentSerializer(serializers.ModelSerializer):
             "qr_upload_deadline",
             "qr_extension_used",
         ]
+
+    def get_proofs(self, obj):
+        return serialize_proofs(obj)
+
+    def get_replacements_left(self, obj):
+        return replacements_left(obj)
 
     def get_screenshot_url(self, obj):
         return obj.qr_screenshot_url or None
