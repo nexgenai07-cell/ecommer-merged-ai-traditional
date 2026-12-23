@@ -32,6 +32,7 @@ from .payment_accounts import (
 from .bulk_views import (
     AdminQRPaymentBulkApproveView,
     AdminQRPaymentBulkRejectView,
+    AdminQRPaymentApproveFilteredView,
 )
 
 
@@ -136,6 +137,12 @@ admin_payment_urlpatterns = [
         "qr/bulk-approve/",
         AdminQRPaymentBulkApproveView.as_view(),
         name="admin-qr-payment-bulk-approve",
+    ),
+    # NEW: approve everything the filters show (after matching the total)
+    path(
+        "qr/approve-filtered/",
+        AdminQRPaymentApproveFilteredView.as_view(),
+        name="admin-qr-payment-approve-filtered",
     ),
     path(
         "qr/bulk-reject/",

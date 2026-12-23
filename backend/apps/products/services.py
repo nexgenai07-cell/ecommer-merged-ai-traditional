@@ -3,6 +3,10 @@
 from django.db import transaction
 from django.db.models import F, Sum
 
+import re
+
+from rest_framework.exceptions import ValidationError
+
 from .models import Product, ProductVariant, StockMovement
 from apps.notifications.utils import create_notification
 from .signals import broadcast_product, broadcast_product_detail   # NEW (Sep 2026): live stock update; Dec 2026: detail page refresh
@@ -341,3 +345,61 @@ def adjust_variant_stock(
                 "available_stock": product.total_stock - product.reserved_stock,
             },
         }
+
+# NEW (base variant): the first time a product gets an extra variant, the
+# product as it was until now is stored as variant #1 (same price, cost and
+# stock), so the admin's variants start from #2.
+def create_base_variant(product, new_data, base_data=None):
+    """
+    Call inside a transaction, BEFORE the new variant is saved, and only for
+    a product that never had a variant and has nothing reserved.
+
+    new_data:  the admin's new variant (decides if color and/or size are used)
+    base_data: optional {"color", "color_hex", "size"} naming variant #1.
+               A missing name becomes "Default" (color) / "Standard" (size).
+
+    Returns None when the new variant has neither color nor size (its own
+    validation rejects it).
+    """
+    def _text(data, key):
+        return str(data.get(key) or "").strip()
+
+    uses_color = bool(_text(new_data, "color"))
+    uses_size = bool(_text(new_data, "size"))
+    if not (uses_color or uses_size):
+        return None
+
+    base_data = base_data or {}
+    color = _text(base_data, "color") or ("Default" if uses_color else "")
+    size = _text(base_data, "size") or ("Standard" if uses_size else "")
+    color_hex = _text(base_data, "color_hex").upper()
+
+    errors = {}
+    if len(color) > 50 or len(size) > 50:
+        errors["base_variant"] = ["Color and size can be at most 50 characters."]
+    if color_hex and not re.match(r"^#[0-9A-F]{6}$", color_hex):
+        errors["base_variant"] = ["Color hex must look like #RRGGBB."]
+    if errors:
+        raise ValidationError(errors)
+
+    base = ProductVariant.objects.create(
+        product=product,
+        color=color,
+        color_hex=color_hex,
+        size=size,
+        price=product.price,
+        original_price=product.original_price,
+        purchase_price=product.purchase_price,
+        total_stock=product.total_stock,
+    )
+
+    # Existing cart lines and past order items of this product now belong to
+    # variant #1: carts are kept, and a later return restocks variant #1.
+    from apps.cart.models import CartItem
+    from apps.orders.models import OrderItem
+
+    CartItem.objects.filter(product=product, variant__isnull=True).update(variant=base)
+    OrderItem.objects.filter(
+        product=product, variant__isnull=True, variant_label=""
+    ).update(variant=base)
+    return base

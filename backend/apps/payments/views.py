@@ -39,7 +39,7 @@ from apps.notifications.live_events import push, admin_store_group
 from apps.ai.audit import log_manual_admin_action as log_admin_action
 from core.pagination import StandardResultsPagination
 from .customer_info import customer_name_phone
-from .models import PaymentProof
+from .models import PaymentProof, PaymentAccount
 from .proofs import (
     MAX_PROOF_REPLACEMENTS,
     current_proof,
@@ -442,6 +442,29 @@ class QRProofUploadView(APIView):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+        # NEW: the account the customer paid into. Optional until the
+        # frontend sends it (set QR_REQUIRE_PAYMENT_ACCOUNT = True after).
+        paid_to = None
+        accounts = PaymentAccount.objects.filter(store=order.store, is_active=True)
+        account_id = str(request.data.get("account_id") or "").strip()
+        if account_id:
+            if account_id.isdigit():
+                paid_to = accounts.filter(pk=int(account_id)).first()
+            if paid_to is None:
+                return Response(
+                    {"error": "Selected payment account was not found."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+        elif not payment.paid_to_method:
+            only = list(accounts[:2])
+            if len(only) == 1:
+                paid_to = only[0]
+            elif only and getattr(settings, "QR_REQUIRE_PAYMENT_ACCOUNT", False):
+                return Response(
+                    {"error": "Please select the account you paid into."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
         is_retry_after_rejection = (
             order.status != "cancelled" and payment.status == "rejected"
         )
@@ -616,6 +639,12 @@ class QRProofUploadView(APIView):
         payment.qr_image_hash = file_hash
         payment.qr_duplicate_warning = duplicate_warning
         payment.qr_reject_reason = None  # Clear previous rejection reason
+        if paid_to is not None:
+            payment.paid_to_account = paid_to
+            payment.paid_to_method = paid_to.method
+            payment.paid_to_label = " - ".join(
+                p for p in (paid_to.title, paid_to.account_number) if p
+            )[:200]
         payment.save()
 
         payment.proofs.filter(state="current").update(state="replaced")

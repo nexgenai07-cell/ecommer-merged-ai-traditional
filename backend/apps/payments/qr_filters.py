@@ -11,9 +11,12 @@
 # to upload a proof have nothing for the admin to review, so they are not
 # rows (they are counted separately as "awaiting_proof" in the stats).
 
+from datetime import datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo
 
-from django.db.models import Q
+from django.conf import settings
+from django.db.models import Count, Q, Sum
 from rest_framework.exceptions import ValidationError
 
 from apps.orders.models import Payment
@@ -79,6 +82,42 @@ def _parse_bool(params, key):
     return None
 
 
+def _parse_time(params, key):
+    raw = (params.get(key) or "").strip()
+    if not raw:
+        return None
+    try:
+        return datetime.strptime(raw, "%H:%M").time()
+    except ValueError:
+        raise ValidationError({key: "Use 24-hour HH:MM, e.g. 14:30."})
+
+
+def _filter_submitted(qs, params, start_date, end_date):
+    """One continuous window: start_date start_time -> end_date end_time,
+    in Pakistan time (what the wallet / bank app shows)."""
+    start_time = _parse_time(params, "start_time")
+    end_time = _parse_time(params, "end_time")
+    if start_time and not start_date:
+        raise ValidationError({"start_time": "Select a start date too."})
+    if end_time and not end_date:
+        raise ValidationError({"end_time": "Select an end date too."})
+
+    zone = ZoneInfo(getattr(settings, "QR_REPORT_TIME_ZONE", "Asia/Karachi"))
+    start = end = None
+    if start_date:
+        start = datetime.combine(start_date, start_time or time.min, tzinfo=zone)
+        qs = qs.filter(qr_submitted_at__gte=start)
+    if end_date:
+        if end_time:
+            end = datetime.combine(end_date, end_time, tzinfo=zone) + timedelta(minutes=1)
+        else:
+            end = datetime.combine(end_date + timedelta(days=1), time.min, tzinfo=zone)
+        qs = qs.filter(qr_submitted_at__lt=end)
+    if start and end and start >= end:
+        raise ValidationError({"end_time": "End must be after start."})
+    return qs
+
+
 def apply_qr_filters(qs, params, start_date=None, end_date=None):
     """
     params: request.query_params
@@ -88,6 +127,9 @@ def apply_qr_filters(qs, params, start_date=None, end_date=None):
     Supported params:
       status      under_review | paid | rejected | refunded | all
                   (aliases: pending, approved)
+      account     payment account id | none (not recorded)
+      account_method   easypaisa | jazzcash | bank
+      start_time / end_time   HH:MM, together with start_date / end_date
       search      order number, customer name / phone / email,
                   transaction id
       min_amount / max_amount   on the order total
@@ -116,11 +158,20 @@ def apply_qr_filters(qs, params, start_date=None, end_date=None):
             | Q(qr_transaction_id__icontains=search)
         )
 
-    # 3. date range (day the proof was submitted)
-    if start_date:
-        qs = qs.filter(qr_submitted_at__date__gte=start_date)
-    if end_date:
-        qs = qs.filter(qr_submitted_at__date__lte=end_date)
+    # 3. date + time range (when the proof was submitted)
+    qs = _filter_submitted(qs, params, start_date, end_date)
+
+    # account the customer paid into
+    method = (params.get("account_method") or "").strip().lower()
+    if method in ("easypaisa", "jazzcash", "bank"):
+        qs = qs.filter(paid_to_method=method)
+    account = (params.get("account") or "").strip().lower()
+    if account == "none":
+        qs = qs.filter(paid_to_method="")
+    elif account.isdigit():
+        qs = qs.filter(paid_to_account_id=int(account))
+    elif account and account != "all":
+        raise ValidationError({"account": "Send an account id or 'none'."})
 
     # 4. amount range
     min_amount = _parse_amount(params, "min_amount")
@@ -140,3 +191,36 @@ def apply_qr_filters(qs, params, start_date=None, end_date=None):
     # 6. ordering (whitelist; "-id" keeps equal values in a stable order)
     ordering = ORDERING_MAP.get(params.get("ordering"), DEFAULT_ORDERING)
     return qs.order_by(ordering, "-id")
+
+# NEW: what "approve all filtered" may approve. Possible duplicates are left
+# out on purpose - they are reviewed one by one.
+def approvable(qs):
+    return qs.filter(
+        status="under_review",
+        qr_duplicate_warning=False,
+        order__status__in=("pending_payment", "on_hold"),
+    )
+
+
+def summarize(qs):
+    """Totals of the WHOLE filtered list, not only the visible page."""
+    def _totals(part):
+        row = part.order_by().aggregate(n=Count("id"), total=Sum("order__total_amount"))
+        return row["n"], str((row["total"] or Decimal("0")).quantize(Decimal("0.01")))
+
+    count, total = _totals(qs)
+    pending_count, pending_total = _totals(qs.filter(status="under_review"))
+    duplicate_count, duplicate_total = _totals(
+        qs.filter(status="under_review", qr_duplicate_warning=True)
+    )
+    ok_count, ok_total = _totals(approvable(qs))
+    return {
+        "count": count,
+        "total_amount": total,
+        "under_review_count": pending_count,
+        "under_review_amount": pending_total,
+        "duplicate_count": duplicate_count,
+        "duplicate_amount": duplicate_total,
+        "approvable_count": ok_count,
+        "approvable_amount": ok_total,
+    }

@@ -20,11 +20,15 @@
 # confirmed, reject -> the 3-strike rule (3rd rejection cancels the order
 # and releases stock), customer notification and audit log per order.
 
+from decimal import Decimal, InvalidOperation
+
 from rest_framework import permissions
+from rest_framework.response import Response
 from rest_framework.exceptions import ValidationError
 from rest_framework.views import APIView
 
 from apps.users.permissions import IsAdmin
+from core.date_range import get_date_range
 from core.bulk import (
     MISSING,
     parse_bulk_identifiers,
@@ -34,6 +38,8 @@ from core.bulk import (
     bulk_response,
 )
 
+from .proofs import current_proof
+from .qr_filters import apply_qr_filters, approvable, base_qr_queryset, summarize
 from .serializers import QRRejectSerializer
 from .views import AdminQRPaymentApproveView, AdminQRPaymentRejectView
 
@@ -153,4 +159,87 @@ class AdminQRPaymentBulkRejectView(APIView):
         return bulk_response(
             done, missing_ids, failed,
             ids_key="rejected_ids", noun="QR payment(s)", verb="rejected",
+        )
+
+MAX_APPROVE_FILTERED = 200
+
+
+class AdminQRPaymentApproveFilteredView(APIView):
+    """
+    POST /api/v1/admin/payments/qr/approve-filtered/?<same filters as the list>
+
+    Body: {"expected_count": 12, "expected_total": "45890.00"}
+          (summary.approvable_count / approvable_amount the admin checked
+          against the account statement)
+
+    Needs account, start_date and end_date filters. Approves every payment
+    of the filtered list that is under review and not a possible duplicate.
+    409 (nothing approved) if the list changed since the admin looked at it.
+    """
+
+    permission_classes = [permissions.IsAuthenticated, IsAdmin]
+
+    def post(self, request):
+        params = request.query_params
+        start_date, end_date = get_date_range(params)
+        account = (params.get("account") or "").strip()
+        if not (account.isdigit() and start_date and end_date):
+            raise ValidationError(
+                {"error": "Select one account, a start date and an end date first."}
+            )
+        try:
+            expected_count = int(str(request.data.get("expected_count")))
+            expected_total = Decimal(str(request.data.get("expected_total")))
+        except (ValueError, InvalidOperation):
+            raise ValidationError(
+                {"error": "expected_count and expected_total are required."}
+            )
+
+        filtered = apply_qr_filters(base_qr_queryset(), params, start_date, end_date)
+        payments = list(approvable(filtered))
+        total = sum((p.order.total_amount for p in payments), Decimal("0"))
+
+        if len(payments) != expected_count or total != expected_total:
+            return Response(
+                {
+                    "error": "The list has changed. Check the new total and try again.",
+                    "summary": summarize(filtered),
+                },
+                status=409,
+            )
+        if not payments:
+            raise ValidationError({"error": "No payments to approve."})
+        if len(payments) > MAX_APPROVE_FILTERED:
+            raise ValidationError(
+                {"error": f"At most {MAX_APPROVE_FILTERED} at once. Use a shorter time range."}
+            )
+
+        # The proof seen now; a replacement in between makes that one fail.
+        proofs = {}
+        for payment in payments:
+            proof = current_proof(payment)
+            proofs[payment.order.order_number] = proof.id if proof else None
+        single_view = AdminQRPaymentApproveView()
+
+        def process(order_number):
+            outcome, data = call_single_view(
+                single_view.put,
+                request,
+                {"proof_id": proofs[order_number]},
+                order_number=order_number,
+            )
+            if outcome == MISSING:
+                return MISSING, None
+            if outcome is not True:
+                return False, extract_error_message(data)
+            return True, {
+                "order_number": order_number,
+                "payment_status": data.get("payment_status"),
+                "order_status": data.get("order_status"),
+            }
+
+        done, missing_ids, failed = run_bulk(list(proofs), process)
+        return bulk_response(
+            done, missing_ids, failed,
+            ids_key="approved_ids", noun="QR payment(s)", verb="approved",
         )

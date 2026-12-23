@@ -260,6 +260,14 @@ class AddToCartSerializer(serializers.Serializer):
         variant = None
 
         if product.has_variants:
+            # NEW (quick add): with only one active variant there is nothing
+            # to choose, so it is used automatically.
+            if variant_id is None:
+                active = list(
+                    product.variants.filter(is_active=True, is_delete=False)[:2]
+                )
+                if len(active) == 1:
+                    variant_id = active[0].id
             if variant_id is None:
                 raise serializers.ValidationError({
                     'variant_id': 'Please choose a variant (color / size) for this product.'

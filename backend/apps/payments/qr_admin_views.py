@@ -20,7 +20,7 @@ from apps.users.permissions import IsAdmin
 from core.date_range import get_date_range
 from core.pagination import StandardResultsPagination
 
-from .qr_filters import apply_qr_filters, base_qr_queryset
+from .qr_filters import apply_qr_filters, base_qr_queryset, summarize
 from .customer_info import customer_name_phone
 from .proofs import replacements_left, serialize_proofs
 
@@ -34,6 +34,9 @@ class AdminQRPaymentListView(APIView):
 
     Query params (all optional):
       status        under_review | paid | rejected | refunded | all
+      account       payment account id | none
+      account_method  easypaisa | jazzcash | bank
+      start_time / end_time   HH:MM (with start_date / end_date)
       search        order number, customer name/phone/email, transaction id
       start_date / end_date   (YYYY-MM-DD, day the proof was submitted)
       min_amount / max_amount
@@ -85,9 +88,20 @@ class AdminQRPaymentListView(APIView):
                 "order_status": order.status,
                 "replacements_left": replacements_left(payment),
                 "proofs": serialize_proofs(payment),
+                # NEW: null = the account was not recorded
+                "paid_to": (
+                    {
+                        "account_id": payment.paid_to_account_id,
+                        "method": payment.paid_to_method,
+                        "label": payment.paid_to_label,
+                    }
+                    if payment.paid_to_method else None
+                ),
             })
 
-        return paginator.get_paginated_response(results)
+        response = paginator.get_paginated_response(results)
+        response.data["summary"] = summarize(payments)
+        return response
 
 
 class AdminQRPaymentStatsView(APIView):

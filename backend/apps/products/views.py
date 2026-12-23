@@ -14,6 +14,7 @@ from .services import (
     adjust_stock as adjust_stock_service,
     adjust_variant_stock as adjust_variant_stock_service,
     sync_product_stock_from_variants,
+    create_base_variant,
 )
 from .models import Product, ProductImage, ProductHistory, ProductVariant, StockMovement
 from .card_stats import annotate_card_stats
@@ -102,6 +103,8 @@ class ProductViewSet(viewsets.ModelViewSet):
         # products costs no extra query per product.
         if self.action in ['list', 'search', 'suggestions', 'related', 'cart_suggestions']:
             qs = annotate_card_stats(qs)
+            # default_variant_id etc. without a query per card
+            qs = qs.prefetch_related('variants')
 
         return qs
 
@@ -193,6 +196,23 @@ class ProductViewSet(viewsets.ModelViewSet):
             raise DRFValidationError(
                 {"variants": [f"At most {self.MAX_VARIANTS_ON_CREATE} variants are allowed."]}
             )
+        return raw
+
+    def _parse_base_variant(self, request):
+        """Optional "base_variant": {"color", "color_hex", "size"} (or a JSON string)."""
+        raw = request.data.get("base_variant")
+        if isinstance(raw, str):
+            raw = raw.strip()
+            if not raw:
+                return None
+            try:
+                raw = json.loads(raw)
+            except ValueError:
+                raise DRFValidationError({"base_variant": ["Send a valid JSON object."]})
+        if raw is None:
+            return None
+        if not isinstance(raw, dict):
+            raise DRFValidationError({"base_variant": ["Must be an object."]})
         return raw
 
     def _record_initial_variant_stock(self, request, product, variant):
@@ -350,6 +370,20 @@ class ProductViewSet(viewsets.ModelViewSet):
         from django.db import transaction
 
         variant_rows = self._parse_variants(request)
+
+        # NEW (base variant): the product's own price / cost / stock become
+        # variant #1, and the rows in "variants" follow as #2, #3, ...
+        base = self._parse_base_variant(request)
+        if base is not None:
+            base_row = {
+                key: base[key] for key in ("color", "color_hex", "size") if base.get(key)
+            }
+            for key in ("price", "original_price", "purchase_price", "total_stock"):
+                value = request.data.get(key)
+                if value not in (None, ""):
+                    base_row[key] = value
+            variant_rows = [base_row] + variant_rows
+
         context = self.get_serializer_context()
         context["has_new_variants"] = bool(variant_rows)
         serializer = self.get_serializer(data=request.data, context=context)
@@ -1353,6 +1387,14 @@ class ProductViewSet(viewsets.ModelViewSet):
                     status=status.HTTP_400_BAD_REQUEST,
                 )
 
+            # NEW (base variant): store the product as variant #1 before the
+            # new one. A validation error below rolls this back too.
+            base = None
+            if not product.variants.exists():
+                base = create_base_variant(
+                    product, request.data, self._parse_base_variant(request)
+                )
+
             serializer = ProductVariantWriteSerializer(
                 data=request.data,
                 context={'request': request, 'product': product},
@@ -1363,6 +1405,7 @@ class ProductViewSet(viewsets.ModelViewSet):
             # Once a product has variants, a variant must be chosen to buy
             # it — so cart lines added BEFORE it had variants (no variant
             # picked) can't be valid anymore. Removed from carts here.
+            # (With a base variant they were moved to it above.)
             if is_first_variant:
                 from apps.cart.models import CartItem
 
@@ -1378,6 +1421,17 @@ class ProductViewSet(viewsets.ModelViewSet):
                 log=is_first_variant,
                 reason='correction',
                 note='Stock is now managed by variants',
+            )
+
+        if base is not None:
+            self._log_variant_action(
+                request, product, "create_variant", base.id,
+                new_data={
+                    "product": product.name,
+                    "variant": base.label,
+                    "price": str(base.price),
+                    "total_stock": base.total_stock,
+                },
             )
 
         self._log_variant_action(

@@ -857,6 +857,15 @@ class CheckoutView(APIView):
             buy_now_variant_id = data.get("buy_now_variant_id")
 
             if buy_now_product.has_variants:
+                # Only one active variant -> nothing to choose.
+                if buy_now_variant_id is None:
+                    active = list(
+                        buy_now_product.variants.filter(
+                            is_active=True, is_delete=False
+                        )[:2]
+                    )
+                    if len(active) == 1:
+                        buy_now_variant_id = active[0].id
                 if buy_now_variant_id is None:
                     return Response(
                         {"error": "Please choose a variant (color / size) for this product."},

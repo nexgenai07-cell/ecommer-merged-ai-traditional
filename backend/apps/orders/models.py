@@ -591,6 +591,19 @@ class Payment(models.Model):
         help_text="Whether the one-time +5 minute upload extension has already been used",
     )
 
+    # NEW: which of the store's QR accounts (Easypaisa / JazzCash / Bank)
+    # the customer says they paid into. Method and label are copied too, so
+    # old payments stay readable if the account is later edited or removed.
+    paid_to_account = models.ForeignKey(
+        "payments.PaymentAccount",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="received_payments",
+    )
+    paid_to_method = models.CharField(max_length=20, blank=True, default="")
+    paid_to_label = models.CharField(max_length=200, blank=True, default="")
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

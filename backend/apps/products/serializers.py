@@ -109,7 +109,37 @@ class BadgeMixin:
         return data
 
 
-class ProductListSerializer(BadgeMixin, SaleFieldsMixin, CardStatsMixin, serializers.ModelSerializer):
+# NEW (quick add): what a product card needs to know to add to cart.
+#   requires_selection False -> add directly (default_variant_id is null for
+#                               a product without variants)
+#   requires_selection True  -> open the "choose options" popup
+class VariantPickMixin(serializers.Serializer):
+    has_variants = serializers.SerializerMethodField()
+    requires_selection = serializers.SerializerMethodField()
+    default_variant_id = serializers.SerializerMethodField()
+
+    def _active_variants(self, obj):
+        return sorted(
+            (v for v in obj.variants.all() if v.is_active and not v.is_delete),
+            key=lambda v: v.id,
+        )
+
+    def get_has_variants(self, obj):
+        return any(not v.is_delete for v in obj.variants.all())
+
+    def get_requires_selection(self, obj):
+        return len(self._active_variants(obj)) > 1
+
+    # First variant in stock, else the first one.
+    def get_default_variant_id(self, obj):
+        variants = self._active_variants(obj)
+        chosen = next((v for v in variants if v.in_stock), None)
+        if chosen is None and variants:
+            chosen = variants[0]
+        return chosen.id if chosen else None
+
+
+class ProductListSerializer(VariantPickMixin, BadgeMixin, SaleFieldsMixin, CardStatsMixin, serializers.ModelSerializer):
     primary_image = serializers.SerializerMethodField()
     category = serializers.SerializerMethodField()
 
@@ -169,6 +199,9 @@ class ProductListSerializer(BadgeMixin, SaleFieldsMixin, CardStatsMixin, seriali
             "average_rating",
             "review_count",
             "total_sold",
+            "has_variants",
+            "requires_selection",
+            "default_variant_id",
         ]
 
     def to_representation(self, instance):
@@ -518,7 +551,7 @@ class ProductVariantWriteSerializer(serializers.ModelSerializer):
 # ============================================================
 # UPDATED: ProductDetailSerializer with new stock fields
 # ============================================================
-class ProductDetailSerializer(BadgeMixin, SaleFieldsMixin, serializers.ModelSerializer):
+class ProductDetailSerializer(VariantPickMixin, BadgeMixin, SaleFieldsMixin, serializers.ModelSerializer):
     images = ProductImageSerializer(many=True, read_only=True)
     category = serializers.SerializerMethodField()
 
@@ -536,7 +569,6 @@ class ProductDetailSerializer(BadgeMixin, SaleFieldsMixin, serializers.ModelSeri
     # NEW (Oct 2026 — product variants): color / size-kit options, each
     # variant with its own price + stock. has_variants=True means the
     # customer MUST pick a variant to add this product to the cart.
-    has_variants = serializers.SerializerMethodField()
     variants = serializers.SerializerMethodField()
     variant_options = serializers.SerializerMethodField()
     # NEW (Oct 2026 — variant pricing): "-20% OFF" badge for the product's
@@ -585,6 +617,8 @@ class ProductDetailSerializer(BadgeMixin, SaleFieldsMixin, serializers.ModelSeri
             "images",
             # NEW (Oct 2026 — product variants)
             "has_variants",
+            "requires_selection",
+            "default_variant_id",
             "variants",
             "variant_options",
             "discount_percent",
@@ -669,9 +703,6 @@ class ProductDetailSerializer(BadgeMixin, SaleFieldsMixin, serializers.ModelSeri
 
     # NEW (Oct 2026 — product variants): True when the product has any
     # non-deleted variant -> the customer must choose one.
-    def get_has_variants(self, obj):
-        return obj.has_variants
-
     def get_discount_percent(self, obj):
         return _discount_percent(obj.price, obj.original_price)
 

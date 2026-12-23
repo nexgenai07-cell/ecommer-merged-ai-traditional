@@ -4,10 +4,10 @@ from rest_framework import serializers
 from .models import Wishlist, WishlistItem
 from apps.products.models import Product
 from apps.products.card_stats import CardStatsMixin, card_stats_for_products
-from apps.products.serializers import BadgeMixin, SaleFieldsMixin
+from apps.products.serializers import BadgeMixin, SaleFieldsMixin, VariantPickMixin
 
 
-class WishlistProductSerializer(BadgeMixin, SaleFieldsMixin, CardStatsMixin, serializers.ModelSerializer):
+class WishlistProductSerializer(VariantPickMixin, BadgeMixin, SaleFieldsMixin, CardStatsMixin, serializers.ModelSerializer):
     primary_image = serializers.SerializerMethodField()
     # in_stock is a model property already redefined as available_stock > 0
     # (see products/models.py Product.in_stock) — no change needed here.
@@ -62,6 +62,9 @@ class WishlistProductSerializer(BadgeMixin, SaleFieldsMixin, CardStatsMixin, ser
             "average_rating",
             "review_count",
             "total_sold",
+            "has_variants",
+            "requires_selection",
+            "default_variant_id",
         ]
 
     def get_primary_image(self, obj):
