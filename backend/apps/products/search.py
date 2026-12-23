@@ -86,7 +86,7 @@ def apply_product_search(queryset, q):
     by_score = {}
     if len(q) >= MIN_FUZZY_LENGTH:
         rows = queryset.exclude(exact).values_list("pk", "name", "category__name")
-        for pk, name, category_name in rows.iterator():
+        for pk, name, category_name in rows:
             score = fuzzy_score(q, name, category_name)
             if score is not None:
                 by_score.setdefault(score, []).append(pk)
