@@ -17,7 +17,7 @@ from .services import (
 )
 from .models import Product, ProductImage, ProductHistory, ProductVariant, StockMovement
 from .card_stats import annotate_card_stats
-from .search import apply_product_search
+from .search import FuzzySearchFilter, apply_product_search
 from .image_validation import get_product_image_error
 from .recommendations import get_recommended_products
 from .pricing import PriceBook
@@ -68,7 +68,7 @@ class ProductViewSet(viewsets.ModelViewSet):
     GET    /api/v1/products/check-name/                         -> live name-availability check (admin only)
     GET    /api/v1/products/check-sku/                           -> live SKU-availability check (admin only)
     """
-    filter_backends = [filters.SearchFilter]
+    filter_backends = [FuzzySearchFilter]
     search_fields = ['name', 'description']
     # FIX: pagination_class add ki gayi — pehle koi pagination class kahin
     # set nahi thi (na globally, na yahan), isliye GET /products/ plain

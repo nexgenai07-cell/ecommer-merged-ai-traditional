@@ -11,6 +11,7 @@ Works on any database: no extension and no migration needed.
 import re
 
 from django.db.models import Case, IntegerField, Q, Value, When
+from rest_framework import filters
 
 MIN_FUZZY_LENGTH = 3
 
@@ -105,3 +106,18 @@ def apply_product_search(queryset, q):
             output_field=IntegerField(),
         )
     )
+
+
+class FuzzySearchFilter(filters.SearchFilter):
+    """For GET /products/?search=. Keeps DRF's own matches (name,
+    description) and adds typo matches on name + category name."""
+
+    def filter_queryset(self, request, queryset, view):
+        exact = super().filter_queryset(request, queryset, view)
+        term = request.query_params.get(self.search_param, "").strip()
+        if len(term) < MIN_FUZZY_LENGTH:
+            return exact
+        fuzzy = apply_product_search(queryset, term)
+        return queryset.filter(
+            Q(pk__in=exact.values("pk")) | Q(pk__in=fuzzy.values("pk"))
+        )
