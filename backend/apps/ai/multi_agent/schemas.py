@@ -1,5 +1,5 @@
 # PATH: apps/ai/multi_agent/schemas.py
-"""Model ko dikhne wale tools. Abhi sirf catalog (guest); baqi agle steps me."""
+"""Model ko dikhne wale tools: catalog aur login customer ke read tools."""
 
 
 def _fn(name, description, properties=None, required=()):
@@ -21,4 +21,13 @@ SCHEMAS = {s["function"]["name"]: s for s in (
         {"query": {"type": "string"}}, ["query"]),
     _fn("get_product_reviews", "Public reviews of ONE product by id taken from an earlier tool result.",
         {"product_id": {"type": "integer"}}, ["product_id"]),
+    _fn("list_my_orders", "The logged-in customer's own orders, newest first, with status and totals."),
+    _fn("get_my_order", "Full details of ONE of the customer's orders.",
+        {"order_number": {"type": "string", "description": "like ORD-2026-00072"}}, ["order_number"]),
+    _fn("track_my_order", "Tracking and status history of ONE of the customer's orders.",
+        {"order_number": {"type": "string"}}, ["order_number"]),
+    _fn("list_returns", "The customer's own return requests and their status."),
+    _fn("list_complaints", "The customer's own complaints and their status."),
+    _fn("get_cart", "What is in the customer's cart now, with totals."),
+    _fn("get_wishlist", "What is in the customer's wishlist."),
 )}

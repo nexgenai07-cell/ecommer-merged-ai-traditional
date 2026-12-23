@@ -1,13 +1,13 @@
 # PATH: apps/ai/multi_agent/catalog.py
 """
-Step 2: GUEST wala catalog agent, website chat ke liye.
+Website chat ke naye agents: catalog (guest + customer) aur my_account (login customer, customer.py).
 
 try_catalog(...) jawab de sake to (text, products_metadata, suggestions) deta hai,
 warna None, aur consumers.py purana shopping agent chalata hai. Ye kabhi
 exception bahar nahi phenkta.
 
-None kab: MULTI_AGENT_ENABLED band, user login hai, image lagi hai, cart/order
-jaisi baat, model ne koi tool nahi chuna, ya koi bhi error.
+None kab: MULTI_AGENT_ENABLED band, admin/staff login, image lagi hai, koi BADLAV wali baat
+(add/cancel/checkout...), policy/FAQ, model ne koi tool nahi chuna, ya koi bhi error.
 """
 import json
 import logging
@@ -21,10 +21,29 @@ logger = logging.getLogger("ai.multi_agent")
 
 # Ye kaam abhi purana agent hi karega
 _NOT_CATALOG = re.compile(
-    r"(\bcart\b|\border|\bwishlist\b|check\s*out|\btrack|\breturn|\brefund|complain|shikayat|"
+    r"(\bcart\b|\border|\bwishlist\b|check\s*out|\btrack|\breturn|\brefund|complain|shikayat|parcel|"
     r"\bpolic|\bfaq|deliver|shipping|payment|\bcompare\b|trending|coupon|\blog\s*in\b|account|password)",
     re.I,
 )
+# Kuch BADALNE wali baat: naye agents abhi sirf padhte hain
+_WRITE = re.compile(
+    r"\b(add|daal\w*|dal\s*d\w*|remove|hata\w*|nikal\w*|delete|clear|cancel\w*|check\s*out|place|apply|update|change|"
+    r"badal\w*|submit|confirm|buy|khareed\w*|mangwa\w*|file|register|make|raise|lagao|lagado)\b|"
+    r"\b(return|complain\w*|shikayat|order|review)\s+(kar|karn|karw|darj|de|do\b)|"
+    r"\bwant\s+to\s+(return|order|complain)", re.I)
+_ACCOUNT = re.compile(r"\b(orders?|cart|wishlist|returns?|refunds?|complaints?|shikayat|parcel)\b|\btrack", re.I)
+_INFO_ONLY = re.compile(r"\bpolic|\bfaq", re.I)
+# purana agent beech me kuch pooch raha ho (size, address, confirm...) to usi ko jawab jaye
+_FLOW = re.compile(r"cart|variant|size|colou?r|rang|confirm|quantity|address|reason|wajah", re.I)
+
+
+def _in_write_flow(chat_history):
+    for message in reversed(chat_history or []):
+        if message.type == "ai":
+            text = str(message.content)
+            return "?" in text and bool(_FLOW.search(text))
+    return False
+
 
 CATALOG_PROMPT = (
     "You are the catalog helper of an online store. With your tools you can search products, read one product's "
@@ -121,9 +140,9 @@ def _plain_list(products):
     return "\n".join(lines)
 
 
-def _write_answer(user_message, history, blocks, language_hint, allowed):
+def _write_answer(user_message, history, blocks, language_hint, allowed, prompt=None):
     messages = [{"role": "system",
-                 "content": ANSWER_PROMPT + language_hint + "\n\nSTORE DATA:\n" + "\n\n".join(blocks)}]
+                 "content": (prompt or ANSWER_PROMPT) + language_hint + "\n\nSTORE DATA:\n" + "\n\n".join(blocks)}]
     messages += loop.history_messages(history)
     messages.append({"role": "user", "content": user_message})
 
@@ -149,9 +168,23 @@ def try_catalog(user_message, chat_history=None, user=None, image=None, session_
     try:
         if not base.enabled() or image:
             return None
-        if user is not None and user.is_authenticated:
+        text_in = user_message or ""
+        # Step 3b: login customer ke cart ke badlav (preview + confirm)
+        if user is not None and user.is_authenticated and getattr(user, "role", None) == "customer":
+            from apps.ai.language_preference import get_language_preference
+            from .cart_actions import handle
+            reply = handle(text_in, user, session_key, get_language_preference(session_key))
+            if reply is not None:
+                return reply
+        if _WRITE.search(text_in) or _in_write_flow(chat_history):
             return None
-        if _NOT_CATALOG.search(user_message or ""):
+        if user is not None and user.is_authenticated:
+            if getattr(user, "role", None) != "customer":
+                return None
+            if _ACCOUNT.search(text_in) and not _INFO_ONLY.search(text_in):
+                from .customer import try_account
+                return try_account(user_message, chat_history, user, session_key)
+        if _NOT_CATALOG.search(text_in):
             return None
 
         from apps.ai.agents.shopping_agent import resolve_language_for_turn

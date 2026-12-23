@@ -121,12 +121,20 @@ ADMIN_STORE = Group(
                  "mark_all_notifications_read", "update_store_settings"),
 )
 
+# Step 3a: login customer apna data DEKH sakta hai. Sirf read, koi badlav nahi.
+MY_ACCOUNT = Group(
+    "my_account", (LINKED,),
+    "Login customer ke apne orders, tracking, returns, complaints, cart aur wishlist (sirf padhna).",
+    read=("list_my_orders", "get_my_order", "track_my_order", "list_returns", "list_complaints",
+          "get_cart", "get_wishlist"),
+)
+
 # Ye PUBLIC read tools ek se zyada agents me ho sakte hain (check_agents "ek se zyada agents me" me inhe nahi ginta).
 # Sirf READ aur sirf public data: koi badlav wala ya role-nigran tool yahan nahi aa sakta.
 SHARED_READ = frozenset({"list_categories"})
 
 AGENTS = {g.name: g for g in (
-    CATALOG, ORDERS, CHECKOUT, CUSTOMER_SUPPORT, ADMIN_INVENTORY, ADMIN_ORDERS, ADMIN_ANALYTICS, ADMIN_STORE)}
+    CATALOG, ORDERS, CHECKOUT, CUSTOMER_SUPPORT, ADMIN_INVENTORY, ADMIN_ORDERS, ADMIN_ANALYTICS, ADMIN_STORE, MY_ACCOUNT)}
 
 # Shuru mein sirf 3 agents (PDF ka faisla); ab ek ek karke baqi bhi chalu ho rahe hain (checkout, admin_analytics, admin_orders, admin_store, customer_support: chalu: sab 8).
 # Jo agent is list mein nahi, uske labels par router ko purana raasta dena hai.
