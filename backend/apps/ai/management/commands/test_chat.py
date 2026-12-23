@@ -11,6 +11,7 @@ from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 
 from apps.ai.multi_agent.ai_client import api_keys
+from apps.ai.multi_agent.admin_reader import try_admin
 from apps.ai.multi_agent.catalog import try_catalog
 
 
@@ -19,7 +20,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("message")
-        parser.add_argument("--email", help="is customer ki taraf se")
+        parser.add_argument("--email", help="is user (customer ya admin) ki taraf se")
 
     def handle(self, *args, **options):
         user = None
@@ -33,10 +34,14 @@ class Command(BaseCommand):
         self.stdout.write(f"Gemini key: {'hai' if api_keys('gemini') else 'NAHI'} | "
                           f"Groq key: {'hai' if api_keys('groq') else 'NAHI'}")
 
-        reply = try_catalog(options["message"], user=user, session_key="test-cli")
+        if user is not None and getattr(user, "role", None) == "admin":
+            # command line khud server par chalti hai, is liye token check yahan nahi
+            reply = try_admin(options["message"], user=user, session_key="test-cli", verified=True)
+        else:
+            reply = try_catalog(options["message"], user=user, session_key="test-cli")
         if reply is None:
             self.stdout.write("Naye agents ne jawab nahi diya (website par ye purane agent ko jata).")
             return
         text, products, _ = reply
         self.stdout.write("\nJAWAB:\n" + text)
-        self.stdout.write("\nPRODUCT CARDS: " + (", ".join(str(p["name"]) for p in products) or "koi nahi"))
+        self.stdout.write("\nPRODUCT CARDS: " + (", ".join(str(p["name"]) for p in (products or [])) or "koi nahi"))

@@ -14,7 +14,8 @@ from apps.ai.admin_tools.product_tools import get_product_details as _fetch_prod
 from apps.ai.admin_response_metadata import _normalize_product   # NEW — FIX: safety-net mein bhi wahi consistent shape use karne ke liye
 from apps.ai.rate_limiting import check_all_rate_limits
 from apps.ai.message_sanitization import validate_message, escape_for_storage, unescape_for_context, MessageValidationError
-from apps.ai.ws_auth import extract_token_from_scope, is_token_expired_or_invalid
+from apps.ai.ws_auth import extract_token_from_scope, is_token_expired_or_invalid, get_user_from_token
+from apps.ai.multi_agent.admin_reader import try_admin
 
 MAX_HISTORY_MESSAGES = 12
 
@@ -280,11 +281,23 @@ class AdminChatConsumer(AsyncWebsocketConsumer):
                         text += f"\n\n[internal: open pending_action_id = {pending['action_id']}]"
                 chat_history.append(AIMessage(content=text))
 
-        output, metadata, suggestions = run_admin_agent(
-            user_message, session_key=self.session_key, user=user,
-            chat_history=chat_history, pending_action_hint=pending_action_hint,   # NEW — FIX
-            active_product_hint=active_product_hint,   # NEW — FIX
-        )
+        # Step 4a: pehle naya read-only admin agent. Koi confirm pending ho to seedha purana agent.
+        reply = None
+        if pending_action_hint is None:
+            token = getattr(self, 'token', None)
+            token_user = get_user_from_token(token) if token else None
+            reply = try_admin(
+                user_message, chat_history=chat_history, user=user, session_key=self.session_key,
+                verified=token_user is not None and token_user.pk == user.pk,
+            )
+        if reply is None:
+            output, metadata, suggestions = run_admin_agent(
+                user_message, session_key=self.session_key, user=user,
+                chat_history=chat_history, pending_action_hint=pending_action_hint,   # NEW — FIX
+                active_product_hint=active_product_hint,   # NEW — FIX
+            )
+            reply = (output, metadata, suggestions)
+        output, metadata, suggestions = reply
 
         # NEW — CRITICAL SAFETY NET: kabhi kabhi model product ki poori
         # details (SKU, description, original_price, low_stock_threshold)

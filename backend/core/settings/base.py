@@ -86,7 +86,7 @@ CHATBOT_SERVICE_KEY = os.getenv('CHATBOT_SERVICE_KEY', '')
 
 FRONTEND_URL = os.getenv(
     'FRONTEND_URL',
-    'https://ecommerce-frontend-n7h2.vercel.app/'
+    'https://frontendecom.nxgenai.pro'
 ).rstrip('/')
 
 # -------------------------------------------------
@@ -277,7 +277,7 @@ CORS_ALLOW_HEADERS = list(default_headers) + [
 ]
 
 CORS_ALLOWED_ORIGINS = [
-    "https://ecommerce-frontend-n7h2.vercel.app",
+    "https://frontendecom.nxgenai.pro",
     "http://localhost:3000",
 ]
 if os.getenv('CORS_ALLOWED_ORIGINS'):
@@ -287,7 +287,7 @@ if os.getenv('CORS_ALLOWED_ORIGINS'):
 CSRF_TRUSTED_ORIGINS = [
     "http://*",
     "https://*",
-    "https://ecommerce-frontend-n7h2.vercel.app",
+    "https://frontendecom.nxgenai.pro",
     "http://localhost:3000",
 ]
 
