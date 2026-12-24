@@ -22,6 +22,8 @@ import time
 import requests
 from openai import OpenAI
 
+from . import observe
+
 logger = logging.getLogger(__name__)
 
 PROVIDERS = {
@@ -175,6 +177,16 @@ class _Completions:
         self.owner = owner
 
     def create(self, *, model, **kwargs):
+        started = time.monotonic()
+        ok = False
+        try:
+            result = self._create(model=model, **kwargs)
+            ok = True
+            return result
+        finally:   # observability: kaun sa model chala, kitni der
+            observe.step("model", model, ok, int((time.monotonic() - started) * 1000))
+
+    def _create(self, *, model, **kwargs):
         provider = provider_of(model)
         if _busy.get(model, 0) > time.monotonic():
             raise ModelBusy(f"{model} abhi busy hai")

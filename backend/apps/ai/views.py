@@ -26,6 +26,8 @@ from .serializers import ChatSessionSerializer, ChatSessionHistorySerializer, Au
 from core.pagination import StandardResultsPagination
 
 from apps.ai.mixins import ChatAuthErrorMixin
+from apps.ai import admin_auth
+from rest_framework.exceptions import PermissionDenied
 from apps.ai.throttles import ChatUserRateThrottle
 
 class StartChatSessionView(ChatAuthErrorMixin, APIView):
@@ -75,6 +77,14 @@ class ChatSessionHistoryView(ChatAuthErrorMixin, generics.RetrieveAPIView):
     throttle_classes = [ChatUserRateThrottle]
     lookup_field = 'session_key'
     queryset = ChatSession.objects.filter(is_deleted=False).prefetch_related('messages')
+
+    def get_object(self):
+        session = super().get_object()
+        # admin chat ki history sirf usi admin ko
+        if admin_auth.is_admin_session(session) and not admin_auth.permitted(
+                session.user, self.request.user, "chat history"):
+            raise PermissionDenied('You do not have permission to view this session.')
+        return session
     
 
 class ClearChatSessionView(ChatAuthErrorMixin, APIView):
@@ -92,6 +102,9 @@ class ClearChatSessionView(ChatAuthErrorMixin, APIView):
             session = ChatSession.objects.get(session_key=session_key)
         except ChatSession.DoesNotExist:
             return Response({'error': 'Session not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+        if admin_auth.is_admin_session(session) and not admin_auth.permitted(session.user, request.user, "chat clear"):
+            raise PermissionDenied('You do not have permission to clear this session.')
 
         # remove all messages but keep the session row itself
         session.messages.all().delete()

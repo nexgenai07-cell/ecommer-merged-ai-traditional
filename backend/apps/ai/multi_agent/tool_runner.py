@@ -16,9 +16,12 @@ import json
 import os
 import sys
 import threading
+import time
 
 from django.conf import settings
 from rest_framework_simplejwt.tokens import AccessToken
+
+from . import observe
 
 _TOOLS_DIR = str(settings.BASE_DIR / "ecommerce_tools")
 _lock = threading.Lock()
@@ -74,10 +77,14 @@ def run_tool(name, arguments=None, user=None):
         token = str(AccessToken.for_user(user))
 
     ctx = token_override.set(token)
+    started = time.monotonic()
+    ok = False
     try:
         result = asyncio.run(mcp.call_tool(name, arguments or {}))
+        ok = True
     except Exception as exc:
         raise ToolError(str(exc)) from exc
     finally:
         token_override.reset(ctx)   # ek user ka token doosre tak na jaye
+        observe.step("tool", name, ok, int((time.monotonic() - started) * 1000))
     return _parse(result)

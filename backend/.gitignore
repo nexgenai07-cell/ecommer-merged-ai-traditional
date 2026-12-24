@@ -20,3 +20,5 @@ media/
 .vscode/
 
 .git/
+
+logs/

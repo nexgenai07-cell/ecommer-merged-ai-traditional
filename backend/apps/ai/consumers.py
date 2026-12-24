@@ -13,8 +13,8 @@ from django.core.cache import cache   # NEW — FIX: idle-nudge flag ko reconnec
 from langchain_core.messages import HumanMessage, AIMessage
 
 from apps.ai.agents.shopping_agent import run_shopping_agent
-from apps.ai.multi_agent.catalog import try_catalog
-from apps.ai.multi_agent.sales import try_sales
+from apps.ai.multi_agent.pipeline import respond
+from apps.ai import admin_auth
 from apps.ai.models import ChatSession, ChatMessage
 from apps.ai.customer_context import get_customer_context
 from apps.ai.rate_limiting import check_all_rate_limits
@@ -133,7 +133,12 @@ class ChatConsumer(AsyncWebsocketConsumer):
     @sync_to_async
     def check_session_not_deleted(self):
         session = ChatSession.objects.filter(session_key=self.session_key).first()
-        return session is None or not session.is_deleted
+        if session is None:
+            return True
+        # admin wali chat customer socket se nahi khulti (warna history wahan se nikal sakti hai)
+        if session.channel == "admin" and admin_auth.strict():
+            return False
+        return not session.is_deleted
 
     @sync_to_async
     def get_session_user(self):
@@ -327,27 +332,22 @@ class ChatConsumer(AsyncWebsocketConsumer):
         customer_context = get_customer_context(user)
 
         # Step 2: pehle naya multi-agent (abhi sirf guest catalog). None aaye to purana agent.
-        # sale / deals ke sawal seedha active sales API se
-        reply = try_sales(
-            user_message, chat_history=chat_history, image=attachment_image, session_key=self.session_key,
-        )
-        if reply is None:
-            reply = try_catalog(
-                user_message,
-                chat_history=chat_history,
-                user=user,
-                image=attachment_image,
-                session_key=self.session_key,
-            )
-        if reply is None:
-            reply = run_shopping_agent(
+        # guardrails -> cache -> naye agents -> purana agent (fallback), sab ka trace
+        reply = respond(
+            user_message,
+            fallback=lambda: run_shopping_agent(
                 user_message,
                 session_key=self.session_key,
                 user=user,
                 chat_history=chat_history,
                 customer_context=customer_context,
                 image=attachment_image,   # NEW — FIX: ab image agent tak pohanchti hai
-            )
+            ),
+            chat_history=chat_history,
+            user=user,
+            image=attachment_image,
+            session_key=self.session_key,
+        )
         output, products_metadata, suggestions = reply
 
         if isinstance(output, list):

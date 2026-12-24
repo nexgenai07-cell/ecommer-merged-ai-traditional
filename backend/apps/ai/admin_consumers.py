@@ -16,6 +16,7 @@ from apps.ai.rate_limiting import check_all_rate_limits
 from apps.ai.message_sanitization import validate_message, escape_for_storage, unescape_for_context, MessageValidationError
 from apps.ai.ws_auth import extract_token_from_scope, is_token_expired_or_invalid, get_user_from_token
 from apps.ai.multi_agent.admin_reader import try_admin
+from apps.ai import admin_auth
 
 MAX_HISTORY_MESSAGES = 12
 
@@ -85,12 +86,12 @@ class AdminChatConsumer(AsyncWebsocketConsumer):
         # DEBUG — session_key mix-up track karne ke liye (admin bot)
         print(f"[ADMIN-BOT][CONNECT] session_key={self.session_key}")
 
+        self.token = extract_token_from_scope(self.scope)
         is_authorized = await self.check_admin_session()
         if not is_authorized:
             await self.close(code=4403)
             return
 
-        self.token = extract_token_from_scope(self.scope)
         client = self.scope.get('client')
         self.client_ip = client[0] if client else None
 
@@ -117,7 +118,10 @@ class AdminChatConsumer(AsyncWebsocketConsumer):
         session = ChatSession.objects.select_related('user').filter(session_key=self.session_key).first()
         if session is None or session.is_deleted:
             return False
-        return session.user is not None and getattr(session.user, 'role', None) == 'admin'
+        if session.user is None or getattr(session.user, 'role', None) != 'admin':
+            return False
+        token = getattr(self, 'token', None)
+        return admin_auth.permitted(session.user, get_user_from_token(token) if token else None, "admin websocket")
 
     async def receive(self, text_data):
         try:
@@ -135,6 +139,11 @@ class AdminChatConsumer(AsyncWebsocketConsumer):
                 "message": "Session expired, please log in again.",
             }))
             await self.close(code=4401)
+            return
+
+        # har message par dobara: admin deactivate / role badla ho to foran band
+        if not await self.check_admin_session():
+            await self.close(code=4403)
             return
 
         user_id = await self.get_session_user_id()
