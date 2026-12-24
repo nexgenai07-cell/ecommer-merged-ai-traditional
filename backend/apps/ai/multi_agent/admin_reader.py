@@ -87,6 +87,12 @@ def try_admin(user_message, chat_history=None, user=None, session_key="", verifi
             reply = handle(text_in, user, session_key)
             if reply is not None:
                 return reply
+            # baqi tools (MULTI_AGENT_EXTENDED=1 par)
+            from .extended import handle as extended
+            reply = extended(text_in, user, session_key, "admin", chat_history)
+            if reply is not None:
+                text, _, suggestions = reply
+                return text, None, suggestions
         if _WRITE.search(text_in) or not _TOPIC.search(text_in):
             return None
         if not verified:

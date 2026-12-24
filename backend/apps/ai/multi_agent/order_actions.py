@@ -92,8 +92,10 @@ def plan(kind, text, user, say):
     """(pending dict, preview) ya (None, sawal/wajah) ya (None, None) = purana raasta."""
     number = _order_number(text, user)
     if not number and kind != "complaint":
-        return None, say("Which order? Write it with the order number, like 'cancel order ORD-2026-00001'.",
-                         "Kaunsa order? Order number ke saath likhein, jaise 'order ORD-2026-00001 cancel karo'.")
+        verb = "return" if kind == "return" else "cancel"
+        because = " because <reason>" if kind == "return" else ""
+        return None, say(f"Which order? Write it like '{verb} order ORD-2026-00001{because}'.",
+                         f"Kaunsa order? Aise likhein: 'order ORD-2026-00001 {verb} karo{because}'.")
 
     order = None
     if number:

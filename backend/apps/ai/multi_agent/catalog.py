@@ -176,6 +176,10 @@ def try_catalog(user_message, chat_history=None, user=None, image=None, session_
             reply = handle(text_in, user, session_key, get_language_preference(session_key))
             if reply is not None:
                 return reply
+            from .extended import handle as extended
+            reply = extended(text_in, user, session_key, "customer", chat_history)
+            if reply is not None:
+                return reply
         if _WRITE.search(text_in) or _in_write_flow(chat_history):
             return None
         if user is not None and user.is_authenticated:

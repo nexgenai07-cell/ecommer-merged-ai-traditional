@@ -168,6 +168,13 @@ def _plan_change(want, user, say):
 
 
 def _execute(pending, user, say):
+    if pending.get("generic"):   # extended.py wale tools
+        try:
+            run_tool(pending["tool"], pending["args"], user=user)
+        except ToolError as exc:
+            logger.warning("[multi_agent] %s fail: %s", pending["tool"], exc)
+            return say("That did not work, please try again.", "Ye kaam nahi hua, dobara koshish karein.")
+        return say(f"Done: {pending['label']}.", f"Ho gaya: {pending['label']}.")
     try:
         run_tool(pending["tool"], pending["args"], user=user)
         items = _cart_items(user)

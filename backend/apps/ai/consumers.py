@@ -14,6 +14,7 @@ from langchain_core.messages import HumanMessage, AIMessage
 
 from apps.ai.agents.shopping_agent import run_shopping_agent
 from apps.ai.multi_agent.catalog import try_catalog
+from apps.ai.multi_agent.sales import try_sales
 from apps.ai.models import ChatSession, ChatMessage
 from apps.ai.customer_context import get_customer_context
 from apps.ai.rate_limiting import check_all_rate_limits
@@ -326,13 +327,18 @@ class ChatConsumer(AsyncWebsocketConsumer):
         customer_context = get_customer_context(user)
 
         # Step 2: pehle naya multi-agent (abhi sirf guest catalog). None aaye to purana agent.
-        reply = try_catalog(
-            user_message,
-            chat_history=chat_history,
-            user=user,
-            image=attachment_image,
-            session_key=self.session_key,
+        # sale / deals ke sawal seedha active sales API se
+        reply = try_sales(
+            user_message, chat_history=chat_history, image=attachment_image, session_key=self.session_key,
         )
+        if reply is None:
+            reply = try_catalog(
+                user_message,
+                chat_history=chat_history,
+                user=user,
+                image=attachment_image,
+                session_key=self.session_key,
+            )
         if reply is None:
             reply = run_shopping_agent(
                 user_message,
