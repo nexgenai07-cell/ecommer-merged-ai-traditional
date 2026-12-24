@@ -4,6 +4,7 @@
 # Ye file LangChain Agent banati hai — jo tools decide karta hai ke
 # customer ke message ka jawab dene ke liye kaunsa tool call karna hai.
 
+import os
 from django.conf import settings
 import logging   # NEW — diagnostic logging: konsa model jawab de raha hai, tool call hua ya nahi
 from langchain_openai import ChatOpenAI   # CHANGED — primary model ab NVIDIA (OpenAI-compatible) hai
@@ -427,15 +428,16 @@ def run_shopping_agent(user_input: str, session_key: str, user=None, chat_histor
 
     def make_nvidia_attempt(model_id, vision_capable, extra_kwargs):
         def attempt():
-            llm = ChatOpenAI(
+            options = dict(
                 model=model_id,
                 api_key=settings.NVIDIA_API_KEY,
                 base_url="https://integrate.api.nvidia.com/v1",
                 temperature=0.4,
-                max_retries=0,   # FIX: pehle 1 tha — client apni taraf se chhupi hui retry karta tha jo `timeout` ke UPAR extra wait jorti thi. Retry ab sirf call_with_model_fallback level pe.
-                timeout=4,       # fast-fail taake fallback chain me total wait time kam ho
-                **extra_kwargs,
+                max_retries=0,
+                timeout=4,
             )
+            options.update(extra_kwargs)   # paid model apni key / url / timeout deta hai
+            llm = ChatOpenAI(**options)
             executor = _build_executor(llm, session_key, user)
 
             # FLOW: YAHAN LLM ASAL MEIN CALL HOTA HAI — is model_id ka model decide
@@ -512,6 +514,19 @@ def run_shopping_agent(user_input: str, session_key: str, user=None, chat_histor
         # (upar wali chain) fail/quota-exhaust ho chuke hon.
         fallback_fns.append(make_groq_attempt("openai/gpt-oss-120b"))
         fallback_fns.append(make_groq_attempt("openai/gpt-oss-20b"))
+
+    # .env me NEXGEN_MODEL + NEXGEN_API_KEY hon to paid model pehle, upar wali sari chain fallback
+    paid_model = os.getenv("NEXGEN_MODEL", "").strip()
+    paid_key = os.getenv("NEXGEN_API_KEY", "").strip() or os.getenv("ANTHROPIC_API_KEY", "").strip()
+    if paid_model and paid_key:
+        paid_options = {
+            "api_key": paid_key,
+            "base_url": os.getenv("NEXGEN_BASE_URL", "").strip() or "https://api.anthropic.com/v1/",
+            "temperature": None,
+            "timeout": 25,
+        }
+        fallback_fns.insert(0, nvidia_attempt)
+        nvidia_attempt = make_nvidia_attempt(paid_model, True, paid_options)
 
     # FLOW → apps/ai/gemini_utils.py — retry/fallback yahan hota hai (chain mein
     # order se ek-ek model try hota hai), phir wapis (output, metadata) tuple

@@ -17,7 +17,9 @@ from dataclasses import dataclass, field
 
 from . import registry
 
-DEFAULT_MODELS = (
+# .env ka paid model (NEXGEN_MODEL) sab se pehle; baqi sab fallback
+_PAID_MODEL = os.getenv("NEXGEN_MODEL", "").strip()
+DEFAULT_MODELS = ((_PAID_MODEL,) if _PAID_MODEL else ()) + (
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
     "openai/gpt-oss-120b",        # Groq

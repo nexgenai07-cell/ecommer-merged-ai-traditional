@@ -25,6 +25,8 @@ from openai import OpenAI
 logger = logging.getLogger(__name__)
 
 PROVIDERS = {
+    # paid model (.env: NEXGEN_MODEL, NEXGEN_API_KEY). Default Claude API ka OpenAI-compatible URL.
+    "nexgen": {"base": "https://api.anthropic.com/v1/", "env": "NEXGEN"},
     "gemini": {"base": "https://generativelanguage.googleapis.com/v1beta/openai/", "env": "GEMINI"},
     "groq": {"base": "https://api.groq.com/openai/v1", "env": "GROQ"},
 }
@@ -53,12 +55,16 @@ class AIConfigError(RuntimeError):
 
 
 def provider_of(model):
+    if str(model) == os.getenv("NEXGEN_MODEL", "").strip() or str(model).startswith("claude"):
+        return "nexgen"
     return "gemini" if str(model).startswith("gemini") else "groq"
 
 
 def api_keys(provider):
     prefix = PROVIDERS[provider]["env"]
     raw = os.getenv(f"{prefix}_API_KEYS", "") + "," + os.getenv(f"{prefix}_API_KEY", "")
+    if provider == "nexgen" and not raw.strip(", "):
+        raw = os.getenv("ANTHROPIC_API_KEY", "")
     keys = []
     for key in (k.strip() for k in raw.split(",")):
         if key and key not in keys:
@@ -138,6 +144,8 @@ def prepare(model, kwargs):
     provider = provider_of(model)
     params = dict(kwargs)
     params.pop("extra_body", None)
+    if provider == "nexgen":
+        params.pop("temperature", None)   # paid Claude model isay 400 se wapas kar deta hai
     if "messages" in params:
         params["messages"] = _fix_tool_history(provider, params["messages"])
     effort = _default_effort(model)
@@ -153,6 +161,8 @@ def _without_rejected_option(params, exc):
     if getattr(exc, "status_code", None) not in (400, 422):
         return None
     text = str(exc).lower()
+    if "temperature" in params and "temperature" in text:
+        return {k: v for k, v in params.items() if k != "temperature"}
     if "reasoning_effort" in params and ("reasoning" in text or "thinking" in text):
         return {k: v for k, v in params.items() if k != "reasoning_effort"}
     if params.get("tool_choice") == "required" and "tool_choice" in text:

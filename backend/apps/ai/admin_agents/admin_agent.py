@@ -5,6 +5,7 @@
 # ==============================================================================
 
 # Django project ke central settings (e.g. API Keys, DEBUG mode) import kar rahe hain
+import os
 from django.conf import settings
 
 # System backend logs print karne ke liye python logger import kar rahe hain
@@ -405,15 +406,16 @@ def run_admin_agent(user_input: str, session_key: str, user, chat_history=None, 
     def make_nvidia_attempt(model_id, extra_kwargs):
         """Helper closure: NVIDIA model calling logic ko wrap karta hai."""
         def attempt():
-            llm = ChatOpenAI(
+            options = dict(
                 model=model_id,
                 api_key=settings.NVIDIA_API_KEY,
                 base_url="https://integrate.api.nvidia.com/v1",
                 temperature=0.2,
                 max_retries=0,
                 timeout=4,
-                **extra_kwargs,
             )
+            options.update(extra_kwargs)   # paid model apni key / url / timeout deta hai
+            llm = ChatOpenAI(**options)
             
             executor = _build_executor(llm, session_key, user)
 
@@ -484,5 +486,18 @@ def run_admin_agent(user_input: str, session_key: str, user, chat_history=None, 
     if settings.GROQ_API_KEY:
         fallback_fns.append(make_groq_attempt("openai/gpt-oss-120b"))
         fallback_fns.append(make_groq_attempt("openai/gpt-oss-20b"))
+
+    # .env me NEXGEN_MODEL + NEXGEN_API_KEY hon to paid model pehle, upar wali sari chain fallback
+    paid_model = os.getenv("NEXGEN_MODEL", "").strip()
+    paid_key = os.getenv("NEXGEN_API_KEY", "").strip() or os.getenv("ANTHROPIC_API_KEY", "").strip()
+    if paid_model and paid_key:
+        paid_options = {
+            "api_key": paid_key,
+            "base_url": os.getenv("NEXGEN_BASE_URL", "").strip() or "https://api.anthropic.com/v1/",
+            "temperature": None,
+            "timeout": 25,
+        }
+        fallback_fns.insert(0, nvidia_attempt)
+        nvidia_attempt = make_nvidia_attempt(paid_model, paid_options)
 
     return call_with_model_fallback(nvidia_attempt, fallback_fns=fallback_fns)
