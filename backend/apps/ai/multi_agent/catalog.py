@@ -22,7 +22,7 @@ logger = logging.getLogger("ai.multi_agent")
 # Ye kaam abhi purana agent hi karega
 _NOT_CATALOG = re.compile(
     r"(\bcart\b|\border|\bwishlist\b|check\s*out|\btrack|\breturn|\brefund|complain|shikayat|parcel|"
-    r"\bpolic|\bfaq|deliver|shipping|payment|\bcompare\b|trending|coupon|\blog\s*in\b|account|password)",
+    r"\bpolic|\bfaq|deliver|shipping|payment|\bcompare\b|trending|coupon|\breports?\b|\brevenue\b|\bprofit\b|\bdashboard\b|\blog\s*in\b|account|password)",
     re.I,
 )
 # Kuch BADALNE wali baat: naye agents abhi sirf padhte hain

@@ -18,7 +18,7 @@ import re
 
 from django.core.cache import cache
 
-from . import base, order_actions
+from . import base, customer_extras, order_actions
 from .ai_client import client
 from .tool_runner import ToolError, run_tool
 
@@ -195,12 +195,30 @@ def handle(user_message, user, session_key, language=None):
         if not pending or not cache.delete(key):
             return None
         logger.warning("[multi_agent] confirm: %s", pending["tool"])
-        run = order_actions.execute if pending["tool"] in order_actions.TOOLS else _execute
+        if pending["tool"] in customer_extras.TOOLS:
+            run = customer_extras.execute
+        else:
+            run = order_actions.execute if pending["tool"] in order_actions.TOOLS else _execute
         return run(pending, user, say), [], []
     if pending:
         cache.delete(key)
         if _CANCEL.match(text):
             return say("Okay, nothing was changed.", "Theek hai, koi badlav nahi hua."), [], []
+
+    extra = customer_extras.intent(text)
+    if extra:
+        try:
+            action, message = customer_extras.plan(extra, text, user, say)
+        except ToolError as exc:
+            logger.warning("[multi_agent] %s preview fail: %s", extra, exc)
+            return None
+        if action is None:
+            return (message, [], []) if message else None
+        cache.set(key, action, PENDING_SECONDS)
+        logger.warning("[multi_agent] preview: %s", action["tool"])
+        ask = say("Write 'confirm' to do it, or 'rehne do' to leave it.",
+                  "Karne ke liye 'confirm' likhein, warna 'rehne do'.")
+        return f"{message}\n{ask}", [], ORDER_SUGGESTIONS
 
     kind = order_actions.intent(text)
     if kind:

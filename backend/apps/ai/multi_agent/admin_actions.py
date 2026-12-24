@@ -1,0 +1,146 @@
+# PATH: apps/ai/multi_agent/admin_actions.py
+"""
+Step 4b: ADMIN ke badlav jo purane admin agent me nahi:
+QR payment approve / reject, return approve / reject, complaint reply / status.
+
+Yahan koi model nahi: order number aur complaint number seedha message se aate hain.
+Pehle preview, "confirm" par kaam. admin_reader.try_admin() isay sirf VERIFIED admin ke
+liye bulata hai. Audit log aap ki API ke admin views khud likhte hain.
+"""
+import logging
+import re
+
+from django.core.cache import cache
+
+from .tool_runner import ToolError, run_tool
+
+logger = logging.getLogger("ai.multi_agent")
+
+PENDING_SECONDS = 5 * 60
+SUGGESTIONS = ["confirm", "rehne do"]
+
+_CONFIRM = re.compile(r"^\s*/?(haan\s+|yes\s+)?confirm(\s+(karo|kar\s*do|krdo|kro))?\s*[.!]*\s*$", re.I)
+_CANCEL = re.compile(r"^\s*(/?cancel(\s+(karo|kar\s*do))?|nahi|no|rehne\s*do)\s*[.!]*\s*$", re.I)
+_ORDER_NO = re.compile(r"\bORD-\d{4}-\d+\b", re.I)
+_APPROVE = re.compile(r"\b(approve\w*|manzoor)\b", re.I)
+_REJECT = re.compile(r"\breject\w*\b", re.I)
+_NOT_A_COMMAND = re.compile(r"\?|\b(mat|not|don'?t|kaise|how|kyun|why|kya|dikha\w*|show|list)\b", re.I)
+_REASON = re.compile(r"(?:\b(?:wajah|reason|because|kyunke)\b\s*:?|:)\s*(.+)$", re.I | re.S)
+_COMPLAINT = re.compile(r"\bcomplaint\s*(?:#|no\.?|number)?\s*(\d+)\b", re.I)
+_REPLY = re.compile(r"\b(?:reply|jawab|respond)\b[^:]*:\s*(.+)$", re.I | re.S)
+_STATUS = (("in_progress", r"in[\s_-]*progress"), ("resolved", r"\bresolved?\b"),
+           ("closed", r"\bclosed?\b"), ("open", r"\bre-?open\b"))
+
+
+def _data(name, args, user):
+    return run_tool(name, args, user=user).get("data")
+
+
+def _rows(data):
+    return data.get("results", []) if isinstance(data, dict) else (data or [])
+
+
+def _action(tool, args, preview):
+    return {"tool": tool, "args": args}, preview
+
+
+def _plan(text, user):
+    """(pending, preview), ya (None, wajah), ya None agar ye command hi nahi."""
+    complaint = _COMPLAINT.search(text)
+    if complaint:
+        number = int(complaint.group(1))
+        reply = _REPLY.search(text)
+        if reply:
+            message = reply.group(1).strip()[:1000]
+            return _action("admin_respond_to_complaint", {"complaint_id": number, "response": message},
+                           f"Complaint {number} par ye jawab jayega aur wo RESOLVED ho jayegi:\n{message}")
+        if _NOT_A_COMMAND.search(text):
+            return None
+        for status, pattern in _STATUS:
+            if re.search(pattern, text, re.I):
+                return _action("admin_update_complaint_status", {"complaint_id": number, "status": status},
+                               f"Complaint {number} ka status '{status}' hoga.")
+        return None
+
+    head = text.split(":", 1)[0]
+    approve, reject = bool(_APPROVE.search(head)), bool(_REJECT.search(head))
+    is_payment = re.search(r"\b(payment|qr)\b", head, re.I)
+    is_return = re.search(r"\breturn\b", head, re.I)
+    if not (approve or reject) or not (is_payment or is_return) or _NOT_A_COMMAND.search(head):
+        return None
+    if approve and reject:
+        return None, "Approve ya reject, aik likhein."
+    numbers = {n.upper() for n in _ORDER_NO.findall(text)}
+    if len(numbers) != 1:
+        return None, "Aik order number likhein, jaise 'ORD-2026-00001 payment approve karo'."
+    order_number = numbers.pop()
+
+    if is_return:
+        rows = [r for r in _rows(_data("list_returns", {"params": {"page_size": 100}}, user))
+                if r.get("order_number") == order_number and r.get("status") == "pending"]
+        if len(rows) != 1:
+            return None, f"{order_number} ki koi pending return request nahi mili."
+        item, status = rows[0], "approved" if approve else "rejected"
+        return _action("admin_update_return_status", {"return_id": item["id"], "status": status},
+                       f"{order_number} ki return {status.upper()} hogi (customer: {item.get('customer_name')}, "
+                       f"wajah: {item.get('reason')}). Ye faisla badla nahi ja sakta.")
+
+    queue = _rows(_data("admin_list_pending_qr_payments", {"page_size": 100}, user))
+    payment = next((r for r in queue if r.get("order_number") == order_number), None)
+    if not payment:
+        return None, f"{order_number} review wali pending payments mein nahi hai."
+    info = f"{order_number}, Rs {payment.get('amount')}, transaction ID: {payment.get('transaction_id') or 'nahi di'}"
+    if payment.get("duplicate_warning"):
+        info += f"\nWARNING: {payment['duplicate_warning']}"
+    if payment.get("screenshot_url"):
+        info += f"\nScreenshot: {payment['screenshot_url']}"
+    if approve:
+        return _action("admin_approve_qr_payment", {"order_number": order_number},
+                       f"Payment APPROVE hogi: {info}\nPehle screenshot aur bank statement check kar lein.")
+    reason = _REASON.search(text)
+    if not reason:
+        return None, f"Reject ki wajah likhein: '{order_number} payment reject karo wajah: ...'"
+    reason = reason.group(1).strip()[:500]
+    return _action("admin_reject_qr_payment", {"order_number": order_number, "reason": reason},
+                   f"Payment REJECT hogi: {info}\nWajah (customer ko dikhegi): {reason}\n"
+                   "Teesri rejection par order hamesha ke liye cancel ho jata hai.")
+
+
+def handle(user_message, user, session_key):
+    """(text, None, suggestions) ya None."""
+    text = (user_message or "").strip()
+    key = f"multi_agent:admin:{user.id}:{session_key}"
+    pending = cache.get(key)
+
+    if _CONFIRM.match(text):
+        # delete() sirf ek request ko True deta hai: kaam do baar nahi chalta
+        if not pending or not cache.delete(key):
+            return None
+        try:
+            data = _data(pending["tool"], pending["args"], user)
+        except ToolError as exc:
+            logger.warning("[multi_agent] admin %s fail: %s", pending["tool"], exc)
+            return f"Ye kaam nahi hua: {str(exc)[:200]}", None, []
+        logger.warning("[multi_agent] admin confirm: %s by user %s", pending["tool"], user.id)
+        done = "Ho gaya."
+        if isinstance(data, dict) and data.get("permanently_cancelled"):
+            done += " Ye teesri rejection thi, order cancel ho gaya."
+        return done, None, []
+    if pending:
+        cache.delete(key)
+        if _CANCEL.match(text):
+            return "Theek hai, koi badlav nahi hua.", None, []
+
+    try:
+        planned = _plan(text, user)
+    except ToolError as exc:
+        logger.warning("[multi_agent] admin preview fail: %s", exc)
+        return f"Data nahi mil saka: {str(exc)[:200]}", None, []
+    if planned is None:
+        return None
+    action, message = planned
+    if action is None:
+        return message, None, []
+    cache.set(key, action, PENDING_SECONDS)
+    logger.warning("[multi_agent] admin preview: %s", action["tool"])
+    return f"{message}\nKarne ke liye 'confirm' likhein, warna 'rehne do'.", None, SUGGESTIONS
