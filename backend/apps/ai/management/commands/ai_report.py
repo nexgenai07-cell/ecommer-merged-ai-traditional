@@ -1,6 +1,7 @@
 # PATH: apps/ai/management/commands/ai_report.py
 """python manage.py ai_report            # khulasa
 python manage.py ai_report --errors    # sirf errors
+python manage.py ai_report --missed    # jo naye agents se reh gaya
 python manage.py ai_report --id 1a2b3c4d  # aik message ki poori detail"""
 import json
 from collections import Counter
@@ -16,6 +17,7 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("--id")
         parser.add_argument("--errors", action="store_true")
+        parser.add_argument("--missed", action="store_true")
         parser.add_argument("--last", type=int, default=500)
 
     def handle(self, *args, **options):
@@ -32,6 +34,11 @@ class Command(BaseCommand):
             for row in rows:
                 if row["id"] == options["id"]:
                     self.stdout.write(json.dumps(row, indent=2, ensure_ascii=False))
+            return
+        if options["missed"]:
+            for row in rows:
+                if row["route"] in ("help", "old_agent"):
+                    self.stdout.write(f"{row['id']} {row['route']:<9} {row['message'][:70]!r}")
             return
         if options["errors"]:
             for row in rows:

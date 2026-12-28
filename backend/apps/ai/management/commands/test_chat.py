@@ -10,6 +10,7 @@ import os
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 
+from apps.ai.multi_agent import old_agent
 from apps.ai.multi_agent.ai_client import api_keys
 from apps.ai.multi_agent.admin_reader import try_admin
 from apps.ai.multi_agent.catalog import try_catalog
@@ -37,6 +38,8 @@ class Command(BaseCommand):
         if user is not None and getattr(user, "role", None) == "admin":
             # command line khud server par chalti hai, is liye token check yahan nahi
             reply = try_admin(options["message"], user=user, session_key="test-cli", verified=True)
+            if reply is None and old_agent.admin_off():
+                reply = old_agent.admin_help(options["message"])
         else:
             reply = try_catalog(options["message"], user=user, session_key="test-cli")
         if reply is None:

@@ -17,6 +17,7 @@ from apps.ai.message_sanitization import validate_message, escape_for_storage, u
 from apps.ai.ws_auth import extract_token_from_scope, is_token_expired_or_invalid, get_user_from_token
 from apps.ai.multi_agent.admin_reader import try_admin
 from apps.ai import admin_auth
+from apps.ai.multi_agent import old_agent
 
 MAX_HISTORY_MESSAGES = 12
 
@@ -295,10 +296,14 @@ class AdminChatConsumer(AsyncWebsocketConsumer):
         if pending_action_hint is None:
             token = getattr(self, 'token', None)
             token_user = get_user_from_token(token) if token else None
+            verified = token_user is not None and token_user.pk == user.pk
             reply = try_admin(
                 user_message, chat_history=chat_history, user=user, session_key=self.session_key,
-                verified=token_user is not None and token_user.pk == user.pk,
+                verified=verified,
             )
+            # OLD_ADMIN_AGENT_OFF=1: purana agent nahi. Token na ho to purana hi chalta hai.
+            if reply is None and verified and old_agent.admin_off():
+                reply = old_agent.admin_help(user_message)
         if reply is None:
             output, metadata, suggestions = run_admin_agent(
                 user_message, session_key=self.session_key, user=user,

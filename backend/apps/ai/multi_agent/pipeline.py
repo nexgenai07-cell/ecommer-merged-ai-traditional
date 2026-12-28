@@ -1,18 +1,16 @@
 # PATH: apps/ai/multi_agent/pipeline.py
 """
 Customer chat ka aik hi darwaza:
-guardrails -> salam/shukriya (bina model) -> cache -> sales -> naya agent -> purana agent
+guardrails -> salam/shukriya (bina model) -> cache -> checkout -> guest cart -> compare -> sales -> trending -> naya agent -> purana agent
 -> output guard -> trace.
 """
-import re
-
-from . import base, guardrails, observe, reply_cache
+from . import base, guardrails, observe, old_agent, reply_cache, scope
 from .catalog import try_catalog
+from .checkout import try_checkout
+from .compare import try_compare
+from .guest_cart import try_guest_cart
 from .sales import try_sales
-
-# ROUTING: in ke liye model ki zaroorat hi nahi
-_GREETING = re.compile(r"^\s*(hi|hello|hey|salam|salaam|assalam\s*o?\s*alaikum|aoa)\W*$", re.I)
-_THANKS = re.compile(r"^\s*(thanks|thank\s+you|shukriya|jazakallah)\W*$", re.I)
+from .trending import try_trending
 
 
 def respond(user_message, fallback, chat_history=None, user=None, image=None, session_key="", use_cache=True):
@@ -28,12 +26,10 @@ def respond(user_message, fallback, chat_history=None, user=None, image=None, se
             observe.finish(trace, f"guard:{reason}", answer)
             return answer, [], []
 
-        if not image and _GREETING.match(user_message or ""):
-            answer = "Wa alaikum assalam! Main aap ki kya madad karoon: products, deals ya apna order?"
-            observe.finish(trace, "no_model", answer)
-            return answer, [], []
-        if not image and _THANKS.match(user_message or ""):
-            answer = "Khushi hui! Aur kuch chahiye to batayein."
+        from apps.ai.language_preference import get_language_preference
+        english = get_language_preference(session_key) == "english"
+        answer = None if image else scope.small_talk(user_message, english)
+        if answer:
             observe.finish(trace, "no_model", answer)
             return answer, [], []
 
@@ -44,12 +40,36 @@ def respond(user_message, fallback, chat_history=None, user=None, image=None, se
                 observe.finish(trace, "cache", saved[0])
                 return saved
 
-        route = "sales"
-        reply = try_sales(user_message, chat_history=chat_history, image=image, session_key=session_key)
+        route = "checkout"
+        reply = try_checkout(user_message, user=user, image=image, session_key=session_key)
+        if reply is None:
+            route = "guest_cart"
+            reply = try_guest_cart(user_message, chat_history=chat_history, user=user, image=image,
+                                   session_key=session_key)
+        if reply is None:
+            route = "compare"
+            reply = try_compare(user_message, chat_history=chat_history, image=image, session_key=session_key)
+        if reply is not None:
+            cacheable = False   # pichli baat par depend kar sakta hai
+        else:
+            route = "sales"
+            reply = try_sales(user_message, chat_history=chat_history, image=image, session_key=session_key)
+        if reply is None:
+            route = "trending"
+            reply = try_trending(user_message, image=image, session_key=session_key)
+        # store se bahar ka sawal: na naya agent, na purana
+        if reply is None and not image and scope.off_topic(user_message, chat_history):
+            answer = scope.REFUSAL_EN if english else scope.REFUSAL
+            observe.finish(trace, "guard:off_topic", answer)
+            return answer, [], []
         if reply is None:
             route = "new_agent"
             reply = try_catalog(user_message, chat_history=chat_history, user=user, image=image,
                                 session_key=session_key)
+        if reply is None and old_agent.off():
+            reply = old_agent.reply_without_old(user_message, user, image, session_key)
+            if reply is not None:
+                route, cacheable = "help", False
         if reply is None:
             route, cacheable = "old_agent", False
             reply = fallback()

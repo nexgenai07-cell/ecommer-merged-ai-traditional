@@ -142,15 +142,19 @@ def _plain_list(products):
 
 def _write_answer(user_message, history, blocks, language_hint, allowed, prompt=None):
     messages = [{"role": "system",
-                 "content": (prompt or ANSWER_PROMPT) + language_hint + "\n\nSTORE DATA:\n" + "\n\n".join(blocks)}]
+                 "content": (prompt or ANSWER_PROMPT) + "Do not use tables. Write Rs before every amount of money.\n" + language_hint + "\n\nSTORE DATA:\n" + "\n\n".join(blocks)}]
     messages += loop.history_messages(history)
     messages.append({"role": "user", "content": user_message})
 
     for model in ANSWER_MODELS:
         try:
             completion = client.with_options(timeout=15).chat.completions.create(
-                model=model, messages=messages, temperature=0.3, max_tokens=1200)
-            text = (completion.choices[0].message.content or "").strip()
+                model=model, messages=messages, temperature=0.3, max_tokens=3000)
+            choice = completion.choices[0]
+            text = (choice.message.content or "").strip()
+            # jagah khatam ho gayi to aadhi line na dikhayein
+            if choice.finish_reason == "length" and "\n" in text:
+                text = text.rsplit("\n", 1)[0].rstrip() + "\n\n(List lambi hai, baqi ke liye naam likh kar poochein.)"
         except Exception as exc:
             logger.warning("[multi_agent] answer model %s fail: %s", model, exc)
             continue
