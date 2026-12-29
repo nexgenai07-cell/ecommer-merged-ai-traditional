@@ -12,7 +12,7 @@ from asgiref.sync import sync_to_async
 from django.core.cache import cache   # NEW — FIX: idle-nudge flag ko reconnects ke across persist karne ke liye
 from langchain_core.messages import HumanMessage, AIMessage
 
-from apps.ai.agents.shopping_agent import run_shopping_agent
+from apps.ai.multi_agent import old_agent
 from apps.ai.multi_agent.pipeline import respond
 from apps.ai import admin_auth
 from apps.ai.models import ChatSession, ChatMessage
@@ -335,14 +335,8 @@ class ChatConsumer(AsyncWebsocketConsumer):
         # guardrails -> cache -> naye agents -> purana agent (fallback), sab ka trace
         reply = respond(
             user_message,
-            fallback=lambda: run_shopping_agent(
-                user_message,
-                session_key=self.session_key,
-                user=user,
-                chat_history=chat_history,
-                customer_context=customer_context,
-                image=attachment_image,   # NEW — FIX: ab image agent tak pohanchti hai
-            ),
+            # purana shopping agent hata diya: jo koi na samjhe us ka tayyar jawab
+            fallback=lambda: old_agent.reply_without_old(user_message, user, attachment_image, self.session_key),
             chat_history=chat_history,
             user=user,
             image=attachment_image,

@@ -9,6 +9,7 @@ import re
 
 from . import base
 from .cart_actions import _matches, _words
+from .catalog import was_price
 from .tool_runner import ToolError, run_tool
 
 logger = logging.getLogger("ai.multi_agent")
@@ -59,7 +60,7 @@ def _price(product):
 
 
 def _block(product, english):
-    price, old = _price(product), product.get("original_price")
+    price, old = _price(product), was_price(product)
     line = f"Rs {price}"
     if old and float(old) > float(price):
         line += f" (was Rs {old})" if english else f" (pehle Rs {old})"

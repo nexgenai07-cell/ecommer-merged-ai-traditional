@@ -12,6 +12,7 @@ import re
 from django.db.models import Sum
 
 from . import base
+from .catalog import was_price
 from .tool_runner import ToolError, run_tool
 
 logger = logging.getLogger("ai.multi_agent")
@@ -69,7 +70,7 @@ def try_trending(user_message, image=None, session_key=""):
             if product.get("is_active") is False or (stock is not None and int(stock) <= 0):
                 continue
             price = product.get("final_price") or product.get("sale_price") or product.get("price")
-            old = product.get("original_price")
+            old = was_price(product)
             line = f"- {product.get('name')}: Rs {price}"
             if old and float(old) > float(price):
                 line += f" (was Rs {old})" if english else f" (pehle Rs {old})"

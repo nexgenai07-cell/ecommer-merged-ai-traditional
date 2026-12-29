@@ -12,7 +12,7 @@ import re
 
 from django.utils import timezone
 
-from . import base, loop, registry
+from . import base, language, loop, registry
 from .ai_client import client
 from .catalog import _chat, _history, _number, _slim, _write_answer
 from .tool_runner import run_tool
@@ -77,6 +77,19 @@ def _numbers_in(data):
 
 
 def try_admin(user_message, chat_history=None, user=None, session_key="", verified=False):
+    """Jawab admin ki zuban me (preview aur "Ho gaya" bhi)."""
+    reply = _try_admin(user_message, chat_history, user, session_key, verified)
+    if reply is None:
+        return None
+    try:
+        text, metadata, suggestions = reply
+        return language.localize(text, user_message, session_key), metadata, suggestions
+    except Exception:
+        logger.exception("[multi_agent] admin translate fail")
+        return reply
+
+
+def _try_admin(user_message, chat_history=None, user=None, session_key="", verified=False):
     try:
         text_in = user_message or ""
         if not base.enabled() or user is None or getattr(user, "role", None) != "admin":

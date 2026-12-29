@@ -1,11 +1,8 @@
 # PATH: apps/ai/multi_agent/old_agent.py
 """
-Purane shopping agent ka SWITCH (.env: OLD_AGENT_OFF=1). Delete kuch nahi hota: 0 karte hi
-pehle jaisa.
-
-Switch on ho to purana agent SIRF in ke liye: policy / FAQ type sawal aur image wale message.
-Baqi jo naye agents se reh jaye us ka tayyar jawab (route "help"; dekhne ke liye
-python manage.py ai_report --missed).
+Purana customer shopping agent hata diya gaya hai. Yahan:
+  * customer: jo naye agents na samjhein (ya policy / photo) us ka tayyar jawab
+  * admin: purane ADMIN agent ka switch (OLD_ADMIN_AGENT_OFF), wo abhi mojood hai
 """
 import logging
 import os
@@ -13,28 +10,41 @@ import re
 
 logger = logging.getLogger("ai.multi_agent")
 
-_FAQ = re.compile(
-    r"polic|\bfaq\b|deliver|shipping|payment|\bpay\b|refund|return|exchange|warranty|guarantee|account|password|"
-    r"contact|support|coupon|cancel\w*.{0,20}(kaise|kese|how)|(kaise|kese|how).{0,30}(order|cancel|track)", re.I)
 _MY_ORDERS = re.compile(r"\borders?\b|\btrack|\bORD-|parcel", re.I)
+_POLICY = re.compile(
+    r"polic|\bfaq\b|deliver|shipping|payment|\bpay\b|refund|return|exchange|warranty|guarantee|"
+    r"contact|support|password|(kaise|kese|how).{0,30}(order|cancel|track)|cancel\w*.{0,20}(kaise|kese|how)", re.I)
 
 
 def off():
-    return os.getenv("OLD_AGENT_OFF", "0").strip() == "1"
+    """Purana customer agent ab hai hi nahi."""
+    return True
+
+
+def faq_reply(message, image=None):
+    """FAQ filhal nahi hai: policy wale sawal ka tayyar jawab."""
+    if image or not _POLICY.search(message or ""):
+        return None
+    return ("Policy aur FAQ ki maloomat abhi chat mein available nahi hai. Kisi order ka masla ho to login karke "
+            "'complaint karni hai: <masla>' likhein."), [], []
 
 
 def reply_without_old(message, user, image, session_key):
-    """None = purana agent chalao (FAQ / image). Warna (text, products, suggestions)."""
-    if image or _FAQ.search(message or ""):
-        return None
+    """(text, products, suggestions): jab koi agent ya handler jawab na de."""
+    if image:
+        return ("Photo se product dhoondna abhi available nahi hai. Product ka naam likh kar bhejein.", [],
+                ["Show deals", "Trending products"])
+    policy = faq_reply(message)
+    if policy:
+        return policy
 
-    from apps.ai.agents.shopping_agent import resolve_language_for_turn
+    from .language import hint as resolve_language_for_turn
     code, _, just_selected = resolve_language_for_turn(message, session_key)
     english = code == "english"
     if just_selected:
         if english:
             return "Sure, we'll chat in English. How can I help?", [], []
-        if code and "roman" not in str(code) and "urdu" in str(code):
+        if code == "urdu":
             return "جی ضرور، اب ہم اردو میں بات کریں گے۔ میں کیا مدد کروں؟", [], []
         return "Ji zaroor, ab Roman Urdu mein baat karte hain. Kya madad karoon?", [], []
 
@@ -57,8 +67,14 @@ def admin_off():
                for name in ("OLD_ADMIN_AGENT_OFF", "MULTI_AGENT_ENABLED", "MULTI_AGENT_EXTENDED"))
 
 
-def admin_help(message):
+def admin_help(message, session_key=""):
     """(text, metadata, suggestions) jab naye admin agents se koi jawab na bane."""
+    from .language import localize
+    text, metadata, chips = _admin_help(message)
+    return localize(text, message, session_key), metadata, chips
+
+
+def _admin_help(message):
     chips = ["View sales report", "Check low stock", "Pending payments"]
     if re.match(r"^\s*(hi|hello|hey|salam|assalam\s*[ou]?\s*alaikum|aoa)\W*$", message or "", re.I):
         return "Wa alaikum assalam! Store mein kya manage karna hai?", None, chips

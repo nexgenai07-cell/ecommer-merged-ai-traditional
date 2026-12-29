@@ -69,8 +69,21 @@ _DROP = {"image", "image_url", "images", "primary_image", "created_at", "updated
          "reserved_stock", "badge", "badges"}
 
 
+def was_price(product):
+    """
+    "Pehle" wali qeemat, bilkul website jaisi: sale ho to sale se pehle ka 'price'
+    (original_price nahi), warna original_price.
+    """
+    price, final = _number(product.get("price")), _number(product.get("final_price"))
+    if price is not None and final is not None and final < price:
+        return product.get("price")
+    return product.get("original_price")
+
+
 def _slim(value):
     if isinstance(value, dict):
+        if "original_price" in value and "final_price" in value:
+            value = dict(value, original_price=was_price(value))
         return {k: _slim(v) for k, v in value.items() if k not in _DROP}
     if isinstance(value, list):
         return [_slim(v) for v in value]
@@ -133,7 +146,7 @@ def _plain_list(products):
     for p in products[:6]:
         price = p.get("final_price") or p.get("price")
         line = f"- {p.get('name')}: Rs {price}"
-        old = p.get("original_price")
+        old = was_price(p)
         if old and _number(old) != _number(price):
             line += f" (pehle Rs {old})"
         lines.append(line)
@@ -142,7 +155,9 @@ def _plain_list(products):
 
 def _write_answer(user_message, history, blocks, language_hint, allowed, prompt=None):
     messages = [{"role": "system",
-                 "content": (prompt or ANSWER_PROMPT) + "Do not use tables. Write Rs before every amount of money.\n" + language_hint + "\n\nSTORE DATA:\n" + "\n\n".join(blocks)}]
+                 "content": (prompt or ANSWER_PROMPT) + "Do not use tables. Write Rs before every amount of money. Do not add a closing summary or any claim "
+                 "about all items together (such as one discount percentage for everything); state a percentage only "
+                 "on the line of the item it belongs to, copied from its data.\n" + language_hint + "\n\nSTORE DATA:\n" + "\n\n".join(blocks)}]
     messages += loop.history_messages(history)
     messages.append({"role": "user", "content": user_message})
 
@@ -195,7 +210,7 @@ def try_catalog(user_message, chat_history=None, user=None, image=None, session_
         if _NOT_CATALOG.search(text_in):
             return None
 
-        from apps.ai.agents.shopping_agent import resolve_language_for_turn
+        from .language import hint as resolve_language_for_turn
         _, language_hint, just_selected = resolve_language_for_turn(user_message, session_key)
         if just_selected:
             return None

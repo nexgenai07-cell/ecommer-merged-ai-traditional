@@ -4,7 +4,7 @@ Customer chat ka aik hi darwaza:
 guardrails -> salam/shukriya (bina model) -> cache -> checkout -> guest cart -> compare -> sales -> trending -> naya agent -> purana agent
 -> output guard -> trace.
 """
-from . import base, guardrails, observe, old_agent, reply_cache, scope
+from . import base, guardrails, language, observe, old_agent, reply_cache, scope
 from .catalog import try_catalog
 from .checkout import try_checkout
 from .compare import try_compare
@@ -13,7 +13,21 @@ from .sales import try_sales
 from .trending import try_trending
 
 
-def respond(user_message, fallback, chat_history=None, user=None, image=None, session_key="", use_cache=True):
+def respond(user_message, fallback, chat_history=None, user=None, image=None, session_key="", use_cache=True,
+            translate=True):
+    """Jawab hamesha customer ki zuban me."""
+    reply = _respond(user_message, fallback, chat_history, user, image, session_key, use_cache)
+    if not (translate and base.enabled()):
+        return reply
+    try:
+        text, products, suggestions = reply
+        return language.localize(text, user_message, session_key), products, suggestions
+    except Exception:
+        observe.logger.exception("[multi_agent] translate fail")
+        return reply
+
+
+def _respond(user_message, fallback, chat_history=None, user=None, image=None, session_key="", use_cache=True):
     """(text, products_metadata, suggestions). fallback() purana shopping agent chalata hai."""
     if not base.enabled():
         return fallback()
@@ -66,6 +80,10 @@ def respond(user_message, fallback, chat_history=None, user=None, image=None, se
             route = "new_agent"
             reply = try_catalog(user_message, chat_history=chat_history, user=user, image=image,
                                 session_key=session_key)
+        if reply is None:
+            reply = old_agent.faq_reply(user_message, image)
+            if reply is not None:
+                route, cacheable = "faq_off", False
         if reply is None and old_agent.off():
             reply = old_agent.reply_without_old(user_message, user, image, session_key)
             if reply is not None:

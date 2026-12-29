@@ -9,6 +9,7 @@ import logging
 import re
 
 from . import base
+from .catalog import was_price
 from .tool_runner import _load
 
 logger = logging.getLogger("ai.multi_agent")
@@ -68,7 +69,7 @@ def try_sales(user_message, chat_history=None, image=None, session_key=""):
         for p in rows[:10]:
             price = p.get("final_price") or p.get("sale_price") or p.get("price")
             line = f"- {p.get('name')}: Rs {price}"
-            old = p.get("original_price")
+            old = was_price(p)
             if old and str(old) != str(price):
                 line += f" (was Rs {old})" if english else f" (pehle Rs {old})"
             lines.append(line)

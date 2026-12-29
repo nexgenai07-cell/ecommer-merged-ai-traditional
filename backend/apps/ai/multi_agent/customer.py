@@ -56,7 +56,7 @@ def _amounts_in(data):
 
 def try_account(user_message, chat_history, user, session_key=""):
     try:
-        from apps.ai.agents.shopping_agent import resolve_language_for_turn
+        from .language import hint as resolve_language_for_turn
         _, language_hint, just_selected = resolve_language_for_turn(user_message, session_key)
         if just_selected:
             return None
