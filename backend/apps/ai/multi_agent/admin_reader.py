@@ -108,6 +108,11 @@ def _try_admin(user_message, chat_history=None, user=None, session_key="", verif
             reply = handle(text_in, user, session_key, trusted=trusted)
             if reply is not None:
                 return reply
+            # category ke saare products
+            from .category_products import handle as category_products
+            reply = category_products(text_in, user)
+            if reply is not None:
+                return reply
             # baqi tools (MULTI_AGENT_EXTENDED=1 par)
             from .extended import handle as extended
             reply = extended(text_in, user, session_key, "admin", chat_history, limited=not trusted)

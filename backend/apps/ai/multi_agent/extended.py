@@ -22,7 +22,7 @@ from django.utils import timezone
 from . import base
 from .ai_client import client
 from .catalog import _history, _number, _slim, _write_answer
-from .privacy import action_label, public_error
+from .privacy import action_label, done_message, public_error
 from .tool_runner import ToolError, _load, run_tool
 
 logger = logging.getLogger("ai.multi_agent")
@@ -261,12 +261,16 @@ def handle(user_message, user, session_key, role, chat_history=None, limited=Fal
                         return (f"'{field}' saaf nahi hai. Ye apne message mein likh kar dobara bhejein.", [], [])
                     preview = _preview(name, args, user)
                     prefix = "admin" if role == "admin" else "cart"
+                    target = re.search(r"^- (?:product|category|discount): #\d+ (.+)$", preview, re.M)
+                    item_name = target.group(1) if target else (args.get("data") or {}).get("name")
+                    no = "cancel" if role == "admin" else "rehne do"
                     cache.set(f"multi_agent:{prefix}:{user.id}:{session_key}",
-                              {"tool": name, "args": args, "label": action_label(name), "generic": True},
+                              {"tool": name, "args": args, "label": action_label(name), "generic": True,
+                               "done": done_message(name, item_name)},
                               PENDING_SECONDS)
                     logger.warning("[multi_agent] extended preview: %s", name)
-                    return (f"{preview}\nKarne ke liye 'confirm' likhein, warna 'rehne do'.", [],
-                            ["confirm", "rehne do"])
+                    return (f"{preview}\nKarne ke liye 'confirm' likhein, warna '{no}'.", [],
+                            ["confirm", no])
                 if name == "list_admin_orders":
                     args = {"params": args}
                 data = run_tool(name, args, user=user).get("data")

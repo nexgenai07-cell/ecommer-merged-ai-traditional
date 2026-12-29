@@ -17,7 +17,7 @@ report reports compare payment payments stock category categories dashboard coup
 # asli lafz jo upar walon se milte julte hain: in ko ghalti na samjha jaye
 _REAL = set("rack racks deli dear heal real meal seal card cards care part parts port stack stick tack truck "
             "trace crack sole salt safe same tales dales after often other older border borders profile "
-            "turn retain compere".split())
+            "turn retain compere details detail detailed retail ideal".split())
 
 _YES = re.compile(r"^\s*(haan?|han|hn|ji|jee|g|yes|yep|yeah|ok|okay|bilkul)(\s+(ji|haan?|han))?\s*[.!]*\s*$", re.I)
 _NO = re.compile(r"^\s*(nahi|nhi|nai|no|nope|nahin)\s*[.!]*\s*$", re.I)
@@ -32,7 +32,7 @@ def correct(text):
         low = word.lower()
         if len(low) < 4 or low in _WORDS or low in _REAL:
             return word
-        close = difflib.get_close_matches(low, _WORDS, n=1, cutoff=0.8)
+        close = difflib.get_close_matches(low, _WORDS, n=1, cutoff=0.85)
         if not close:
             return word
         found.append(close[0])

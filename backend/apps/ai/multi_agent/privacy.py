@@ -87,6 +87,21 @@ def action_label(tool):
     return "ye kaam"
 
 
+_NOUNS = {"category": ("Category", "gayi", "ban gayi"), "product": ("Product", "gaya", "ban gaya"),
+          "discount": ("Discount", "gaya", "ban gaya")}
+
+
+def done_message(tool, name):
+    """'delete_category', 'ZZTest' -> "Category 'ZZTest' delete ho gayi." Na bane to None."""
+    found = re.fullmatch(r"(create|delete|update|partial_update)_(category|product|discount)", tool)
+    if not found or not name:
+        return None
+    verb, (noun, gone, made) = found.group(1), _NOUNS[found.group(2)]
+    if verb == "create":
+        return f"{noun} '{name}' {made}."
+    return f"{noun} '{name}' {'delete' if verb == 'delete' else 'update'} ho {gone}."
+
+
 def public_error(exc):
     """API ki 4xx wajah dikhao (jaise 'SKU already exists'), baqi andar ki detail chhupao."""
     generic = "Server se masla aaya, thori der baad koshish karein."

@@ -88,7 +88,7 @@ def localize(reply_text, message, session_key=""):
         except Exception as exc:
             logger.warning("[multi_agent] translate %s fail: %s", model, exc)
             continue
-        kept = all(word in text for word in ("confirm", "rehne do") if f"'{word}'" in reply_text)
+        kept = all(word in text for word in ("confirm", "rehne do", "cancel") if f"'{word}'" in reply_text)
         if text and kept and _facts(text) == _facts(reply_text):
             return text
         logger.warning("[multi_agent] translate %s ne raqam ya link badla", model)

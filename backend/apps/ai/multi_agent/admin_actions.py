@@ -18,7 +18,7 @@ from .tool_runner import ToolError, run_tool
 logger = logging.getLogger("ai.multi_agent")
 
 PENDING_SECONDS = 5 * 60
-SUGGESTIONS = ["confirm", "rehne do"]
+SUGGESTIONS = ["confirm", "cancel"]
 # token ke baghair sirf wohi badlav jo purana admin agent karta tha
 BASIC_TOOLS = ("create_product", "partial_update_product", "delete_product", "adjust_product_stock",
                "create_category", "partial_update_category", "delete_category", "admin_update_order_status")
@@ -130,7 +130,7 @@ def handle(user_message, user, session_key, trusted=True):
             logger.warning("[multi_agent] admin %s fail: %s", pending["tool"], exc)
             return f"Ye kaam nahi hua: {public_error(exc)}", None, []
         logger.warning("[multi_agent] admin confirm: %s by user %s", pending["tool"], user.id)
-        done = "Ho gaya."
+        done = pending.get("done") or "Ho gaya."
         if isinstance(data, dict) and data.get("permanently_cancelled"):
             done += " Ye teesri rejection thi, order cancel ho gaya."
         return done, None, []
@@ -153,4 +153,4 @@ def handle(user_message, user, session_key, trusted=True):
         return message, None, []
     cache.set(key, action, PENDING_SECONDS)
     logger.warning("[multi_agent] admin preview: %s", action["tool"])
-    return f"{message}\nKarne ke liye 'confirm' likhein, warna 'rehne do'.", None, SUGGESTIONS
+    return f"{message}\nKarne ke liye 'confirm' likhein, warna 'cancel'.", None, SUGGESTIONS
