@@ -2,7 +2,7 @@
 """
 Purana customer shopping agent hata diya gaya hai. Yahan:
   * customer: jo naye agents na samjhein (ya policy / photo) us ka tayyar jawab
-  * admin: purane ADMIN agent ka switch (OLD_ADMIN_AGENT_OFF), wo abhi mojood hai
+  * admin: jo naye admin agents na samjhein us ka madad wala jawab
 """
 import logging
 import os
@@ -62,9 +62,8 @@ def reply_without_old(message, user, image, session_key):
 
 # ------------------------------------------------------------------ admin chat
 def admin_off():
-    """Purana ADMIN agent band? Naye badlav wale tools on hon tabhi, warna admin kaam na kar sake."""
-    return all(os.getenv(name, "0").strip() == "1"
-               for name in ("OLD_ADMIN_AGENT_OFF", "MULTI_AGENT_ENABLED", "MULTI_AGENT_EXTENDED"))
+    """Purana admin agent ab hai hi nahi."""
+    return True
 
 
 def admin_help(message, session_key=""):

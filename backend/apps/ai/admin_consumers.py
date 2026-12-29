@@ -8,7 +8,6 @@ from asgiref.sync import sync_to_async
 from langchain_core.messages import HumanMessage, AIMessage
 
 from apps.ai.models import ChatSession, ChatMessage
-from apps.ai.admin_agents.admin_agent import run_admin_agent
 from apps.ai.admin_tools.pending_actions import get_pending_action, is_expired   # NEW — FIX: pending_action_hint build karne ke liye
 from apps.ai.admin_tools.product_tools import get_product_details as _fetch_product_details   # NEW — FIX: metadata safety-net ke liye
 from apps.ai.admin_response_metadata import _normalize_product   # NEW — FIX: safety-net mein bhi wahi consistent shape use karne ke liye
@@ -291,26 +290,18 @@ class AdminChatConsumer(AsyncWebsocketConsumer):
                         text += f"\n\n[internal: open pending_action_id = {pending['action_id']}]"
                 chat_history.append(AIMessage(content=text))
 
-        # Step 4a: pehle naya read-only admin agent. Koi confirm pending ho to seedha purana agent.
-        reply = None
-        if pending_action_hint is None:
-            token = getattr(self, 'token', None)
-            token_user = get_user_from_token(token) if token else None
-            verified = token_user is not None and token_user.pk == user.pk
-            reply = try_admin(
-                user_message, chat_history=chat_history, user=user, session_key=self.session_key,
-                verified=verified,
-            )
-            # OLD_ADMIN_AGENT_OFF=1: purana agent nahi. Token na ho to purana hi chalta hai.
-            if reply is None and verified and old_agent.admin_off():
-                reply = old_agent.admin_help(user_message)
+        # Purana admin agent hata diya gaya hai: sab kuch naye MCP agents se.
+        # trusted = websocket ka token isi admin ka. Token na ho (aur ADMIN_CHAT_STRICT=0) to sirf
+        # wohi badlav jo purana agent karta tha; payment / return / complaint token maangte hain.
+        token = getattr(self, 'token', None)
+        token_user = get_user_from_token(token) if token else None
+        trusted = token_user is not None and token_user.pk == user.pk
+        reply = try_admin(
+            user_message, chat_history=chat_history, user=user, session_key=self.session_key,
+            verified=True, trusted=trusted,
+        )
         if reply is None:
-            output, metadata, suggestions = run_admin_agent(
-                user_message, session_key=self.session_key, user=user,
-                chat_history=chat_history, pending_action_hint=pending_action_hint,   # NEW — FIX
-                active_product_hint=active_product_hint,   # NEW — FIX
-            )
-            reply = (output, metadata, suggestions)
+            reply = old_agent.admin_help(user_message, self.session_key)
         output, metadata, suggestions = reply
 
         # NEW — CRITICAL SAFETY NET: kabhi kabhi model product ki poori

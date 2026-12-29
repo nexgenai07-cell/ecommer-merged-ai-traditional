@@ -18,6 +18,11 @@ logger = logging.getLogger("ai.multi_agent")
 
 PENDING_SECONDS = 5 * 60
 SUGGESTIONS = ["confirm", "rehne do"]
+# token ke baghair sirf wohi badlav jo purana admin agent karta tha
+BASIC_TOOLS = ("create_product", "partial_update_product", "delete_product", "adjust_product_stock",
+               "create_category", "partial_update_category", "delete_category", "admin_update_order_status")
+NEEDS_TOKEN = ("Is kaam ke liye login token zaroori hai jo abhi chat ke saath nahi aa raha. "
+               "Filhal ye admin panel se karein.")
 
 _CONFIRM = re.compile(r"^\s*/?(haan\s+|yes\s+)?confirm(\s+(karo|kar\s*do|krdo|kro))?\s*[.!]*\s*$", re.I)
 _CANCEL = re.compile(r"^\s*(/?cancel(\s+(karo|kar\s*do))?|nahi|no|rehne\s*do)\s*[.!]*\s*$", re.I)
@@ -106,7 +111,7 @@ def _plan(text, user):
                    "Teesri rejection par order hamesha ke liye cancel ho jata hai.")
 
 
-def handle(user_message, user, session_key):
+def handle(user_message, user, session_key, trusted=True):
     """(text, None, suggestions) ya None."""
     text = (user_message or "").strip()
     key = f"multi_agent:admin:{user.id}:{session_key}"
@@ -116,6 +121,8 @@ def handle(user_message, user, session_key):
         # delete() sirf ek request ko True deta hai: kaam do baar nahi chalta
         if not pending or not cache.delete(key):
             return None
+        if not trusted and pending["tool"] not in BASIC_TOOLS:
+            return NEEDS_TOKEN, None, []
         try:
             data = _data(pending["tool"], pending["args"], user)
         except ToolError as exc:
@@ -138,6 +145,8 @@ def handle(user_message, user, session_key):
         return f"Data nahi mil saka: {str(exc)[:200]}", None, []
     if planned is None:
         return None
+    if not trusted:
+        return NEEDS_TOKEN, None, []
     action, message = planned
     if action is None:
         return message, None, []

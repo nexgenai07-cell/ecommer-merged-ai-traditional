@@ -48,7 +48,7 @@ mark_all_notifications_read""".split()
 
 _TOPICS = {
     "admin": re.compile(r"product|categor|stock|discount|coupon|review|notif|store|variant|order|analytic|growth|"
-                        r"customer|complaint|return|\bqr\b|payment|\bsku\b|behavio|inventory", re.I),
+                        r"customer|complaint|return|\bqr\b|payment|\bsku\b|behavio|inventory|\bORD-", re.I),
     "customer": re.compile(r"address|profile|notif|review|message|complaint|return|discount|coupon|cart|wishlist", re.I),
 }
 
@@ -214,14 +214,18 @@ def _ask_model(messages, tools):
     return None
 
 
-def handle(user_message, user, session_key, role, chat_history=None):
+def handle(user_message, user, session_key, role, chat_history=None, limited=False):
     """(text, products, suggestions) ya None (purana raasta)."""
     try:
         text = (user_message or "").strip()
-        if not enabled() or role not in _TOPICS or not _TOPICS[role].search(text):
+        # admin ka purana agent nahi raha, is liye admin ke liye ye hamesha on hai
+        if (role != "admin" and not enabled()) or role not in _TOPICS or not _TOPICS[role].search(text):
             return None
         reads = ADMIN_READS if role == "admin" else CUSTOMER_READS
         writes = ADMIN_WRITES if role == "admin" else CUSTOMER_WRITES
+        if limited:   # token nahi: sirf purane agent jitne badlav
+            from .admin_actions import BASIC_TOOLS
+            writes = [name for name in writes if name in BASIC_TOOLS]
         schemas = _tool_schemas(reads + writes)
 
         system = (

@@ -76,9 +76,9 @@ def _numbers_in(data):
         yield _number(data)
 
 
-def try_admin(user_message, chat_history=None, user=None, session_key="", verified=False):
+def try_admin(user_message, chat_history=None, user=None, session_key="", verified=False, trusted=True):
     """Jawab admin ki zuban me (preview aur "Ho gaya" bhi)."""
-    reply = _try_admin(user_message, chat_history, user, session_key, verified)
+    reply = _try_admin(user_message, chat_history, user, session_key, verified, trusted)
     if reply is None:
         return None
     try:
@@ -89,7 +89,7 @@ def try_admin(user_message, chat_history=None, user=None, session_key="", verifi
         return reply
 
 
-def _try_admin(user_message, chat_history=None, user=None, session_key="", verified=False):
+def _try_admin(user_message, chat_history=None, user=None, session_key="", verified=False, trusted=True):
     try:
         text_in = user_message or ""
         if not base.enabled() or user is None or getattr(user, "role", None) != "admin":
@@ -97,12 +97,12 @@ def _try_admin(user_message, chat_history=None, user=None, session_key="", verif
         if verified:
             # Step 4b: payment / return / complaint ke badlav (preview + confirm)
             from .admin_actions import handle
-            reply = handle(text_in, user, session_key)
+            reply = handle(text_in, user, session_key, trusted=trusted)
             if reply is not None:
                 return reply
             # baqi tools (MULTI_AGENT_EXTENDED=1 par)
             from .extended import handle as extended
-            reply = extended(text_in, user, session_key, "admin", chat_history)
+            reply = extended(text_in, user, session_key, "admin", chat_history, limited=not trusted)
             if reply is not None:
                 text, _, suggestions = reply
                 return text, None, suggestions
