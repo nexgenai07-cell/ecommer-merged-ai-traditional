@@ -108,6 +108,11 @@ def _try_admin(user_message, chat_history=None, user=None, session_key="", verif
             reply = handle(text_in, user, session_key, trusted=trusted)
             if reply is not None:
                 return reply
+            # jin ka MCP tool nahi: seedha API
+            from .direct_api import handle as direct_api
+            reply = direct_api(text_in, user, admin=True, session_key=session_key)
+            if reply is not None:
+                return reply
             # naya discount (jo kam ho wo poochta hai)
             from .discount_create import handle as discount_create
             reply = discount_create(text_in, user, session_key, trusted=trusted)

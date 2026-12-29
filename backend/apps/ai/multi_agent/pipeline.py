@@ -56,6 +56,14 @@ def _respond(user_message, fallback, chat_history=None, user=None, image=None, s
             observe.finish(trace, "no_model", answer)
             return answer, [], []
 
+        # jin ka MCP tool nahi: seedha API
+        if not image:
+            from .direct_api import handle as direct_api
+            direct = direct_api(user_message, user, session_key=session_key)
+            if direct is not None:
+                observe.finish(trace, "direct_api", direct[0])
+                return direct[0], [], direct[2]
+
         # saare / baqi products (cache se pehle: "next" pichli baat par depend karta hai)
         if not image:
             from .product_list import handle as product_list
