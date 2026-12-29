@@ -10,16 +10,13 @@ from decimal import Decimal   # NEW — FIX: Decimal→JSON-safe conversion ke l
 from channels.generic.websocket import AsyncWebsocketConsumer
 from asgiref.sync import sync_to_async
 from django.core.cache import cache   # NEW — FIX: idle-nudge flag ko reconnects ke across persist karne ke liye
-from langchain_core.messages import HumanMessage, AIMessage
 
 from apps.ai.multi_agent import old_agent
 from apps.ai.multi_agent.pipeline import respond
 from apps.ai import admin_auth
-from apps.ai.models import ChatSession, ChatMessage
-from apps.ai.customer_context import get_customer_context
-from apps.ai.rate_limiting import check_all_rate_limits
-from apps.ai.message_sanitization import validate_message, escape_for_storage, unescape_for_context, MessageValidationError
-from apps.ai.ws_auth import extract_token_from_scope, is_token_expired_or_invalid
+from apps.ai.models import ChatSession
+from apps.ai.chat_turns import ChatTurnMixin, FRIENDLY_ERROR_MESSAGE
+from apps.ai.ws_auth import extract_token_from_scope
 from apps.ai.suggestions import get_initial_suggestions
 from apps.stores.models import Store
 
@@ -44,24 +41,18 @@ def _json_safe(obj):
         return [_json_safe(v) for v in obj]
     return obj
 
-MAX_HISTORY_MESSAGES = 40
 IDLE_THRESHOLD_SECONDS = 30
-IDLE_NUDGE_TTL_SECONDS = 60 * 60 * 6   # NEW — 6 ghante, ek poori chat session ke liye kaafi
+IDLE_NUDGE_TTL_SECONDS = 60 * 60 * 6   # 6 ghante, ek poori chat session ke liye kaafi
 
-# NEW — FIX: raw Python exceptions (jaise "create_pending_action() missing
-# 1 required positional argument") pehle seedha customer ko chat message
-# mein dikh rahe thay. Ab hum ek logger banate hain (asal error server
-# logs mein jayega) aur user ko hamesha ek generic, friendly message dete
-# hain — kabhi bhi str(e) seedha frontend ko nahi bhejte.
 logger = logging.getLogger(__name__)
-FRIENDLY_ERROR_MESSAGE = "Sorry, kuch masla ho gaya hai. Please thodi dair baad dobara koshish karein."
+
 
 
 def _idle_nudge_cache_key(session_key: str) -> str:   # NEW
     return f"chat_idle_nudge_sent:{session_key}"
 
 
-class ChatConsumer(AsyncWebsocketConsumer):
+class ChatConsumer(ChatTurnMixin, AsyncWebsocketConsumer):
 
     async def connect(self):
         self.session_key = self.scope['url_route']['kwargs']['session_key']
@@ -80,6 +71,7 @@ class ChatConsumer(AsyncWebsocketConsumer):
 
         self.room_group_name = f"chat_{self.session_key}"
         await self.channel_layer.group_add(self.room_group_name, self.channel_name)
+        self.init_turns()
         await self.accept()
 
         session_user = await self.get_session_user()
@@ -190,106 +182,46 @@ class ChatConsumer(AsyncWebsocketConsumer):
         }, ensure_ascii=False))
 
     async def receive(self, text_data):
-        try:
-            data = json.loads(text_data)
-        except (json.JSONDecodeError, TypeError):
-            await self.send(text_data=json.dumps({"type": "error", "message": "Invalid message format — expected JSON."}, ensure_ascii=False))
-            return
-
-        # DEBUG — session_key mix-up track karne ke liye (customer bot)
-        print(f"[CUSTOMER-BOT][MESSAGE] session_key={self.session_key} message={data.get('message', '')!r}")
-
-        # FIX: customer ne chat mein kuch bhej diya — idle proactive-nudge
-        # sirf connect ke baad, PEHLE message se pehle wali khamoshi ke liye
-        # tha. Ab ise hamesha ke liye cancel kar dete hain taake ye beech
-        # conversation mein dobara kabhi na aaye (pehle ye reset ho kar
-        # dobara chalta rehta tha, is liye chat ke darmiyan bhi aa jata tha).
+        # customer ne kuch bhej diya: idle nudge dobara nahi
         if hasattr(self, 'idle_task') and not self.idle_task.done():
             self.idle_task.cancel()
-        if data.get('page_context'):
-            self.page_context = data['page_context']
-
-        if getattr(self, 'token', None) and is_token_expired_or_invalid(self.token):
-            await self.send(text_data=json.dumps({"type": "error", "code": "SESSION_EXPIRED", "message": "Session expired, please log in again."}, ensure_ascii=False))
-            await self.close(code=4401)
-            return
-
-        user_id = await self.get_session_user_id()
-        allowed = await sync_to_async(check_all_rate_limits)(self.session_key, user_id, getattr(self, 'client_ip', None))
-        if not allowed:
-            await self.send(text_data=json.dumps({"type": "error", "code": "RATE_LIMITED", "message": "Too many messages — please wait a moment before sending again."}, ensure_ascii=False))
-            return
-
-        user_message = data.get("message", "")
-        attachment_file_id = (data.get("attachment") or {}).get("file_id")
-
         try:
-            validate_message(user_message)
-        except MessageValidationError as e:
-            await self.send(text_data=json.dumps({"type": "error", "message": str(e)}, ensure_ascii=False))
-            return
+            page_context = json.loads(text_data).get('page_context')
+        except (json.JSONDecodeError, TypeError, AttributeError):
+            page_context = None
+        if page_context:
+            self.page_context = page_context
+        await self.handle_frame(text_data)   # message / edit / regenerate / stop (chat_turns.py)
 
-        try:
-            response_text, products_metadata, suggestions, ai_message_id = await self.get_agent_response(user_message, attachment_file_id)
-        except Exception:
-            # FIX — pehle yahan "f'Sorry, something went wrong: {str(e)}'"
-            # bheja jata tha, jo raw Python error (jaise TypeError ka
-            # message) seedha user ko dikha deta tha. Ab: asal error
-            # logger.exception() se server logs mein jata hai (Railway
-            # logs mein dekha ja sakta hai), aur user ko hamesha generic
-            # friendly message milta hai.
-            logger.exception("ChatConsumer.get_agent_response failed for session_key=%s", self.session_key)
-            await self.send(text_data=json.dumps({"type": "error", "message": FRIENDLY_ERROR_MESSAGE}, ensure_ascii=False))
-            return
+    async def still_allowed(self):
+        if await self.check_session_not_deleted():
+            return True
+        await self.close(code=4404)
+        return False
 
-        words = response_text.split(' ')
-        CHUNK_SIZE_WORDS = 4
-        chunks = [' '.join(words[i:i + CHUNK_SIZE_WORDS]) + (' ' if i + CHUNK_SIZE_WORDS < len(words) else '')
-                  for i in range(0, len(words), CHUNK_SIZE_WORDS)]
-        if not chunks:
-            chunks = ['']
+    def streams(self, data):
+        return True
 
-        for idx, chunk in enumerate(chunks):
-            is_last = (idx == len(chunks) - 1)
-            payload = {"type": "message_chunk", "sender": "ai", "chunk": chunk, "done": is_last}
-            if is_last:
-                payload["metadata"] = {"products": products_metadata} if products_metadata else None
-                payload["suggestions"] = suggestions
-                # NEW — FIX: frontend ke paas is se pehle is AI message ka
-                # koi real numeric ID nahi hota tha, is liye feedback
-                # (thumbs up/down) bhejte waqt wo session_key (UUID) jaisi
-                # galat cheez /api/v1/chat/message/<int:message_id>/feedback/
-                # mein daal deta tha — jo URL pattern se match hi nahi karti
-                # (404). Ab asal ChatMessage.id yahan diya ja raha hai.
-                payload["message_id"] = ai_message_id
-            await self.send(text_data=json.dumps(payload, ensure_ascii=False))
+    async def send_failure(self, mode, stream):
+        await self.send_json({"type": "error", "message": FRIENDLY_ERROR_MESSAGE})
 
-    @sync_to_async
-    def get_session_user_id(self):
-        session = ChatSession.objects.filter(session_key=self.session_key).first()
-        return session.user_id if session else None
-
-    @sync_to_async
-    def get_agent_response(self, user_message, attachment_file_id=None):
-        chat_session, _ = ChatSession.objects.get_or_create(
+    def load_session(self):
+        session, _ = ChatSession.objects.get_or_create(
             session_key=self.session_key,
             defaults={'store': Store.objects.first(), 'channel': 'customer'},
         )
-        user = chat_session.user
+        return session
 
-        user_msg_metadata = None
-        attachment_image = None  # NEW — FIX: ye actual image data hai jo ab agent ko jayega
-        if attachment_file_id:
+    def generate(self, turn):
+        """(text, metadata, suggestions). Message save chat_turns.py karta hai."""
+        user = turn.session.user
+
+        attachment_image = None
+        if turn.file_id:
             from apps.ai.models import ChatUpload
-            upload = ChatUpload.objects.filter(id=attachment_file_id).first()
+            upload = ChatUpload.objects.filter(id=turn.file_id).first()
             if upload:
-                user_msg_metadata = {'attachment_url': upload.file.url}
-                # NEW — FIX: pehle yahan sirf URL metadata mein save ho kar
-                # reh jaata tha, file ka content kabhi read/use nahi hota
-                # tha — is liye AI ko image kabhi milti hi nahi thi. Ab hum
-                # actual bytes read karke base64 mein agent ko dete hain
-                # (storage-agnostic — local disk ya S3 dono ke sath chalega,
-                # publicly-accessible URL par depend nahi karta).
+                # URL ke bajaye asal bytes agent ko dete hain (local disk ya S3 dono)
                 try:
                     with upload.file.open('rb') as f:
                         image_bytes = f.read()
@@ -299,50 +231,19 @@ class ChatConsumer(AsyncWebsocketConsumer):
                         'mime_type': mime_type,
                     }
                 except Exception:
-                    logger.exception(
-                        "Failed to read chat attachment file_id=%s for session_key=%s",
-                        attachment_file_id, self.session_key,
-                    )
+                    logger.exception("Failed to read chat attachment file_id=%s for session_key=%s",
+                                     turn.file_id, self.session_key)
 
-        ChatMessage.objects.create(
-            session=chat_session, sender='user',
-            message=escape_for_storage(user_message), metadata=user_msg_metadata,
-        )
-
-        # CRITICAL FIX: logged-in customers ke liye pehle `session__user=user,
-        # session__channel='customer'` se query hoti thi — jo us customer ke
-        # SAARE sessions (alag devices/tabs/purani sessions) ka history mila
-        # deta tha, is CURRENT conversation tak scoped nahi tha (guest
-        # customers ke liye niche wala `else` branch already sahi tha — sirf
-        # ek session_key). Ab dono cases mein sirf ISI session ka history
-        # milta hai.
-        messages_qs = chat_session.messages.order_by('-created_at')
-
-        previous_messages = list(messages_qs[1:MAX_HISTORY_MESSAGES + 1])
-        previous_messages.reverse()
-
-        chat_history = []
-        for msg in previous_messages:
-            text = unescape_for_context(msg.message)
-            if msg.sender == 'user':
-                chat_history.append(HumanMessage(content=text))
-            else:
-                chat_history.append(AIMessage(content=text))
-
-        customer_context = get_customer_context(user)
-
-        # Step 2: pehle naya multi-agent (abhi sirf guest catalog). None aaye to purana agent.
         # guardrails -> cache -> naye agents -> purana agent (fallback), sab ka trace
-        reply = respond(
-            user_message,
-            # purana shopping agent hata diya: jo koi na samjhe us ka tayyar jawab
-            fallback=lambda: old_agent.reply_without_old(user_message, user, attachment_image, self.session_key),
-            chat_history=chat_history,
+        output, products, suggestions = respond(
+            turn.text,
+            fallback=lambda: old_agent.reply_without_old(turn.text, user, attachment_image, self.session_key),
+            chat_history=turn.history,
             user=user,
             image=attachment_image,
             session_key=self.session_key,
+            use_cache=turn.mode == "message",   # retry / edit par cached jawab nahi
         )
-        output, products_metadata, suggestions = reply
 
         if isinstance(output, list):
             output = " ".join(
@@ -350,17 +251,5 @@ class ChatConsumer(AsyncWebsocketConsumer):
                 for block in output
             ).strip()
 
-        # NEW — FIX: _json_safe() yahan lagaya — is exact jagah crash aa
-        # raha tha ("Decimal is not JSON serializable"), poora response
-        # save hone se pehle fail ho jata tha aur customer ko generic
-        # error milta tha. Ab products_metadata mein agar kahin bhi
-        # Decimal ho (kisi bhi tool se), save hone se pehle float ban
-        # jayega — crash hi nahi hoga.
-        safe_products_metadata = _json_safe(products_metadata)
-
-        ai_message = ChatMessage.objects.create(
-            session=chat_session, sender='ai', message=output,
-            metadata={"products": safe_products_metadata} if safe_products_metadata else None,
-        )
-
-        return output, safe_products_metadata, suggestions, ai_message.id
+        products = _json_safe(products)   # Decimal -> float (JSONField)
+        return output, ({"products": products} if products else None), suggestions

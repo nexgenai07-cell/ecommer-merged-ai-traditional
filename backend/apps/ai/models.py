@@ -29,7 +29,10 @@ class ChatSession(models.Model):
     updated_at  = models.DateTimeField(auto_now=True)
     is_deleted  = models.BooleanField(default=False)
     deleted_at  = models.DateTimeField(null=True, blank=True)
-    
+    title       = models.CharField(max_length=100, blank=True, default='')   # khali = pehla message
+    is_pinned   = models.BooleanField(default=False)
+    pinned_at   = models.DateTimeField(null=True, blank=True)
+
     class Meta:
         db_table = 'chat_sessions'
         ordering = ['-started_at']
@@ -61,6 +64,7 @@ class ChatMessage(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     rating      = models.CharField(max_length=4, choices=[('up', 'Up'), ('down', 'Down')], null=True, blank=True)  # NEW
     rated_at    = models.DateTimeField(null=True, blank=True)   # NEW
+    edited_at   = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         db_table = 'chat_messages'

@@ -13,6 +13,7 @@ from .admin_views import StartAdminChatSessionView
 from .session_views import ChatSessionListView, AdminChatSessionListView, DeleteChatSessionView
 from .upload_views import ChatUploadView
 from .feedback_views import MessageFeedbackView
+from .title_views import ChatSessionTitleView
 
 urlpatterns = [
     # Customer chat — session lifecycle
@@ -20,6 +21,7 @@ urlpatterns = [
     path('sessions/', ChatSessionListView.as_view(), name='chat-session-list'),
     path('session/<str:session_key>/history/', ChatSessionHistoryView.as_view(), name='chat-session-history'),
     path('session/<str:session_key>/clear/', ClearChatSessionView.as_view(), name='chat-session-clear'),
+    path('session/<str:session_key>/title/', ChatSessionTitleView.as_view(), name='chat-session-title'),
     path('session/<str:session_key>/', DeleteChatSessionView.as_view(), name='chat-session-delete'),
 
     # Admin chat — session lifecycle

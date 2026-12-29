@@ -2,16 +2,23 @@
 
 from rest_framework import serializers
 from .models import ChatSession, ChatMessage, AuditLog
+from .message_sanitization import unescape_for_context
 
 
 class ChatMessageSerializer(serializers.ModelSerializer):
     """Used to show individual messages inside a chat session's history."""
 
+    # user ka text DB mein HTML-escaped hota hai; copy / edit ke liye asal text do
+    message = serializers.SerializerMethodField()
+
     class Meta:
         model = ChatMessage
-        fields = ['id', 'sender', 'message', 'metadata', 'created_at']
+        fields = ['id', 'sender', 'message', 'metadata', 'rating', 'edited_at', 'created_at']
         # id and created_at are set automatically, never sent by the client
         read_only_fields = ['id', 'created_at']
+
+    def get_message(self, obj):
+        return unescape_for_context(obj.message) if obj.sender == 'user' else obj.message
 
 
 class ChatSessionSerializer(serializers.ModelSerializer):
@@ -31,7 +38,8 @@ class ChatSessionHistorySerializer(serializers.ModelSerializer):
 
     class Meta:
         model = ChatSession
-        fields = ['id', 'session_key', 'user', 'store', 'started_at', 'updated_at', 'messages']
+        fields = ['id', 'session_key', 'user', 'store', 'title', 'is_pinned',
+                  'started_at', 'updated_at', 'messages']
 
 
 class AuditLogSerializer(serializers.ModelSerializer):
