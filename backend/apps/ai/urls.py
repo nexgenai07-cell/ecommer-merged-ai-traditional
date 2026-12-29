@@ -11,7 +11,6 @@ from .views import (
 )
 from .admin_views import StartAdminChatSessionView
 from .session_views import ChatSessionListView, AdminChatSessionListView, DeleteChatSessionView
-from .admin_action_views import ConfirmAdminActionView, CancelAdminActionView
 from .upload_views import ChatUploadView
 from .feedback_views import MessageFeedbackView
 
@@ -28,8 +27,6 @@ urlpatterns = [
     path('admin/sessions/', AdminChatSessionListView.as_view(), name='admin-chat-session-list'),
 
     # Admin — structured confirm/cancel (Requirement 5)
-    path('admin/action/<str:action_id>/confirm/', ConfirmAdminActionView.as_view(), name='admin-action-confirm'),
-    path('admin/action/<str:action_id>/cancel/', CancelAdminActionView.as_view(), name='admin-action-cancel'),
 
     # File upload (Requirement 8)
     path('upload/', ChatUploadView.as_view(), name='chat-upload'),
