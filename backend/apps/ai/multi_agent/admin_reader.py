@@ -103,6 +103,11 @@ def _try_admin(user_message, chat_history=None, user=None, session_key="", verif
         if secret:
             return secret, None, []
         if verified:
+            # jin ka MCP tool nahi un ke badlav: seedha API (preview + confirm)
+            from .direct_actions import handle as direct_actions
+            reply = direct_actions(text_in, user, session_key, trusted=trusted)
+            if reply is not None:
+                return reply
             # Step 4b: payment / return / complaint ke badlav (preview + confirm)
             from .admin_actions import handle
             reply = handle(text_in, user, session_key, trusted=trusted)
