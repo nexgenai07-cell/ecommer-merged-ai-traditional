@@ -101,12 +101,12 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
 
-    # NEW — Cloudinary must be registered BEFORE django.contrib.staticfiles
-    # so it can correctly hook into the storage system. django-cloudinary-storage
-    # provides the MediaCloudinaryStorage backend used below; 'cloudinary' is
-    # the underlying SDK app.
-    'cloudinary_storage',
+    # FIX: django.contrib.staticfiles must stay ABOVE cloudinary_storage.
+    # cloudinary_storage ships its own "collectstatic" command; when it is
+    # listed first it replaces Django's command and static files are not
+    # copied. Cloudinary is used here for MEDIA files only (see below).
     'django.contrib.staticfiles',
+    'cloudinary_storage',
     'cloudinary',
 
     'rest_framework',
@@ -500,4 +500,3 @@ GROQ_API_KEY = os.getenv('GROQ_API_KEY')
 NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "")
 PORT = os.environ.get('PORT', '8001')
 INTERNAL_API_URL = os.getenv('INTERNAL_API_URL', f'http://127.0.0.1:{PORT}')
-
