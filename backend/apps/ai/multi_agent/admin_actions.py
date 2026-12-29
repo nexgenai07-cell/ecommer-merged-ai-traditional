@@ -12,6 +12,7 @@ import re
 
 from django.core.cache import cache
 
+from .privacy import public_error
 from .tool_runner import ToolError, run_tool
 
 logger = logging.getLogger("ai.multi_agent")
@@ -127,7 +128,7 @@ def handle(user_message, user, session_key, trusted=True):
             data = _data(pending["tool"], pending["args"], user)
         except ToolError as exc:
             logger.warning("[multi_agent] admin %s fail: %s", pending["tool"], exc)
-            return f"Ye kaam nahi hua: {str(exc)[:200]}", None, []
+            return f"Ye kaam nahi hua: {public_error(exc)}", None, []
         logger.warning("[multi_agent] admin confirm: %s by user %s", pending["tool"], user.id)
         done = "Ho gaya."
         if isinstance(data, dict) and data.get("permanently_cancelled"):
@@ -142,7 +143,7 @@ def handle(user_message, user, session_key, trusted=True):
         planned = _plan(text, user)
     except ToolError as exc:
         logger.warning("[multi_agent] admin preview fail: %s", exc)
-        return f"Data nahi mil saka: {str(exc)[:200]}", None, []
+        return f"Data nahi mil saka: {public_error(exc)}", None, []
     if planned is None:
         return None
     if not trusted:

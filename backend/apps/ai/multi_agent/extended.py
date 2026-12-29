@@ -22,6 +22,7 @@ from django.utils import timezone
 from . import base
 from .ai_client import client
 from .catalog import _history, _number, _slim, _write_answer
+from .privacy import action_label, public_error
 from .tool_runner import ToolError, _load, run_tool
 
 logger = logging.getLogger("ai.multi_agent")
@@ -184,7 +185,7 @@ def _numbers_in(data):
 
 def _preview(name, args, user):
     """Admin / customer ko dikhane wala saaf preview. ToolError agar target na mile."""
-    lines = [f"Ye kaam hoga: {name.replace('_', ' ')}"]
+    lines = [f"Ye kaam hoga: {action_label(name)}"]
     for key, tool in _LOOKUPS:
         if key in args and tool:
             data = run_tool(tool, {key: args[key]}, user=user).get("data") or {}
@@ -261,7 +262,7 @@ def handle(user_message, user, session_key, role, chat_history=None, limited=Fal
                     preview = _preview(name, args, user)
                     prefix = "admin" if role == "admin" else "cart"
                     cache.set(f"multi_agent:{prefix}:{user.id}:{session_key}",
-                              {"tool": name, "args": args, "label": name.replace("_", " "), "generic": True},
+                              {"tool": name, "args": args, "label": action_label(name), "generic": True},
                               PENDING_SECONDS)
                     logger.warning("[multi_agent] extended preview: %s", name)
                     return (f"{preview}\nKarne ke liye 'confirm' likhein, warna 'rehne do'.", [],
@@ -294,7 +295,7 @@ def handle(user_message, user, session_key, role, chat_history=None, limited=Fal
         return (answer, [], []) if answer else None
     except ToolError as exc:
         logger.warning("[multi_agent] extended tool fail: %s", exc)
-        return (f"Ye nahi ho saka: {str(exc)[:200]}", [], []) if role == "admin" else None
+        return (f"Ye nahi ho saka: {public_error(exc)}", [], []) if role == "admin" else None
     except Exception:
         logger.exception("[multi_agent] extended fail, purana agent chalega")
         return None

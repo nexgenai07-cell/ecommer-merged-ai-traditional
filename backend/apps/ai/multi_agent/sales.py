@@ -31,11 +31,18 @@ def _words(text):
 def _sale_products():
     _load()   # ecommerce_tools ka API client tayyar karta hai
     from common.api_client import client
-    data = client.request("GET", "products/sales/active/products/", params={"page_size": 50})
-    data = data.get("data") if isinstance(data, dict) and "status_code" in data else data
-    if isinstance(data, dict):
-        return data.get("results", []), data.get("count", 0)
-    return data or [], len(data or [])
+    rows, seen = [], set()
+    for page in range(1, 101):   # saare pages; 100 sirf hifazati hadd
+        data = client.request("GET", "products/sales/active/products/", params={"page": page, "page_size": 50})
+        data = data.get("data") if isinstance(data, dict) and "status_code" in data else data
+        if not isinstance(data, dict):
+            return data or [], len(data or [])
+        new = [p for p in data.get("results", []) if p.get("id") not in seen]
+        rows += new
+        seen.update(p.get("id") for p in new)
+        if not new or len(rows) >= data.get("count", 0):
+            break
+    return rows, len(rows)
 
 
 def try_sales(user_message, chat_history=None, image=None, session_key=""):
@@ -66,14 +73,14 @@ def try_sales(user_message, chat_history=None, image=None, session_key=""):
             return message, [], []
 
         lines, cards = [], []
-        for p in rows[:10]:
+        for p in rows:
             price = p.get("final_price") or p.get("sale_price") or p.get("price")
             line = f"- {p.get('name')}: Rs {price}"
             old = was_price(p)
             if old and str(old) != str(price):
                 line += f" (was Rs {old})" if english else f" (pehle Rs {old})"
             lines.append(line)
-        for p in rows[:6]:
+        for p in rows:
             category = p.get("category")
             image_url = p.get("primary_image")
             if isinstance(image_url, dict):

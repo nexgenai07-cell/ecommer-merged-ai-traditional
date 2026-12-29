@@ -4,7 +4,7 @@ Customer chat ka aik hi darwaza:
 guardrails -> salam/shukriya (bina model) -> cache -> checkout -> guest cart -> compare -> sales -> trending -> naya agent -> purana agent
 -> output guard -> trace.
 """
-from . import base, guardrails, language, observe, old_agent, reply_cache, scope
+from . import base, guardrails, language, observe, old_agent, privacy, reply_cache, scope
 from .catalog import try_catalog
 from .checkout import try_checkout
 from .compare import try_compare
@@ -39,6 +39,11 @@ def _respond(user_message, fallback, chat_history=None, user=None, image=None, s
             reason, answer = blocked
             observe.finish(trace, f"guard:{reason}", answer)
             return answer, [], []
+
+        secret = privacy.refusal(user_message, session_key)
+        if secret:
+            observe.finish(trace, "guard:private", secret)
+            return secret, [], []
 
         from apps.ai.language_preference import get_language_preference
         english = get_language_preference(session_key) == "english"
@@ -93,7 +98,7 @@ def _respond(user_message, fallback, chat_history=None, user=None, image=None, s
             reply = fallback()
 
         text, products, suggestions = reply
-        reply = (guardrails.clean_output(text), products, suggestions)
+        reply = (privacy.scrub(guardrails.clean_output(text)), products, suggestions)
         if cacheable:
             reply_cache.put(user_message, session_key, reply)
         observe.finish(trace, route, reply[0])

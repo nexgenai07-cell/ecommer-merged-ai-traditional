@@ -12,7 +12,7 @@ import re
 
 from django.utils import timezone
 
-from . import base, language, loop, registry
+from . import base, language, loop, privacy, registry
 from .ai_client import client
 from .catalog import _chat, _history, _number, _slim, _write_answer
 from .tool_runner import run_tool
@@ -83,6 +83,7 @@ def try_admin(user_message, chat_history=None, user=None, session_key="", verifi
         return None
     try:
         text, metadata, suggestions = reply
+        text = privacy.scrub(text)
         return language.localize(text, user_message, session_key), metadata, suggestions
     except Exception:
         logger.exception("[multi_agent] admin translate fail")
@@ -94,6 +95,9 @@ def _try_admin(user_message, chat_history=None, user=None, session_key="", verif
         text_in = user_message or ""
         if not base.enabled() or user is None or getattr(user, "role", None) != "admin":
             return None
+        secret = privacy.refusal(text_in, session_key, admin=True)
+        if secret:
+            return secret, None, []
         if verified:
             # Step 4b: payment / return / complaint ke badlav (preview + confirm)
             from .admin_actions import handle
