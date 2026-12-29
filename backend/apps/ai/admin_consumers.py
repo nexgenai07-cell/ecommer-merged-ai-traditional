@@ -128,6 +128,7 @@ class AdminChatConsumer(AsyncWebsocketConsumer):
             return
 
         user_message = data.get("message", "")
+        file_id = (data.get("attachment") or {}).get("file_id")
 
         try:
             validate_message(user_message)
@@ -136,7 +137,7 @@ class AdminChatConsumer(AsyncWebsocketConsumer):
             return
 
         try:
-            response_text, metadata, suggestions, ai_message_id = await self.get_agent_response(user_message)
+            response_text, metadata, suggestions, ai_message_id = await self.get_agent_response(user_message, file_id)
         except Exception:
             logger.exception("AdminChatConsumer.get_agent_response failed for session_key=%s", self.session_key)
             response_text, metadata, suggestions, ai_message_id = FRIENDLY_ERROR_MESSAGE, None, [], None
@@ -163,7 +164,7 @@ class AdminChatConsumer(AsyncWebsocketConsumer):
         return session.user_id if session else None
 
     @sync_to_async
-    def get_agent_response(self, user_message):
+    def get_agent_response(self, user_message, file_id=None):
         chat_session = ChatSession.objects.select_related('user').get(session_key=self.session_key)
         user = chat_session.user
 
@@ -197,7 +198,7 @@ class AdminChatConsumer(AsyncWebsocketConsumer):
         trusted = token_user is not None and token_user.pk == user.pk
         reply = try_admin(
             user_message, chat_history=chat_history, user=user, session_key=self.session_key,
-            verified=True, trusted=trusted,
+            verified=True, trusted=trusted, file_id=file_id,
         )
         if reply is None:
             reply = old_agent.admin_help(user_message, self.session_key)

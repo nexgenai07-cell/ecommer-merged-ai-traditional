@@ -5,6 +5,8 @@ Koi model nahi. Har badlav pehle PREVIEW dikhata hai, "confirm" par hi chalta ha
 admin_reader.try_admin() isay sirf VERIFIED admin ke liye bulata hai.
 """
 import logging
+import mimetypes
+import os
 import re
 
 from django.core.cache import cache
@@ -288,7 +290,90 @@ def _failures(data):
     return "\nYe nahi huay:\n" + "\n".join(lines) if lines else ""
 
 
-def handle(user_message, user, session_key, trusted=True):
+# ------------------------------------------------------------------ naya payment (QR) account: details + QR image
+_ACC_WORD = r"\b(qr|payment|easypaisa|jazz\s*cash|bank)\b.{0,20}\baccounts?\b"
+_ACC_NEW = r"\b(add|create|bana\w*|new|naya|nya|nayi)\b"
+_ACC_FIELD = re.compile(r"^\s*(method|type|name|number|bank|iban|title)\s*[:=]\s*(.+?)\s*$", re.I)
+_ACC_HELP = ("Naye payment account ke liye QR image attach karein aur sath ye likhein:\n"
+             "method: easypaisa | name: Ali Khan | number: 03001234567\n"
+             "(method: easypaisa, jazzcash ya bank. Bank ke liye ye bhi: bank: HBL | iban: PK...)")
+
+
+def _upload(file_id, user):
+    """Chat mein attach ki hui image: (naam, bytes, mime), ya None."""
+    from apps.ai.models import ChatUpload
+    upload = ChatUpload.objects.filter(id=file_id).first()
+    if upload is None or upload.uploaded_by_id not in (None, user.id):
+        return None
+    with upload.file.open("rb") as stream:
+        content = stream.read()
+    name = os.path.basename(upload.file.name)
+    if "." not in name:
+        name += ".png"
+    return name, content, mimetypes.guess_type(name)[0] or "image/png"
+
+
+def _account_draft(text, user, session_key, file_id, trusted):
+    """Jo maloomat kam ho wo poochta hai. (text, None, suggestions) ya None."""
+    key = f"multi_agent:direct_draft:{user.id}:{session_key}"
+    draft = cache.get(key)
+    starting = _has(_ACC_WORD, text) and _has(_ACC_NEW, text) and not _has(r"\b(kaise|how|kyun|why)\b", text)
+    fields = {}
+    for part in re.split(r"[|\n]", text):
+        found = _ACC_FIELD.match(part)
+        if found:
+            name = found.group(1).lower()
+            fields["method" if name == "type" else name] = found.group(2)
+
+    if draft is None and not starting:
+        return None
+    if draft is not None and _CANCEL.match(text):
+        cache.delete(key)
+        return "Theek hai, account nahi banaya.", None, []
+    if not (starting or fields or file_id):   # koi aur baat: adhoora account chhor do
+        cache.delete(key)
+        return None
+    if not trusted:
+        return NEEDS_TOKEN, None, []
+
+    draft = {} if starting or draft is None else draft
+    draft.update(fields)
+    if file_id:
+        draft["file_id"] = str(file_id)
+    method = re.sub(r"\s", "", draft.get("method", "")).lower()
+    if not method:
+        found = re.search(r"\b(easypaisa|jazz\s*cash|bank)\b", text, re.I)
+        method = re.sub(r"\s", "", found.group(1)).lower() if found else ""
+    if method:
+        draft["method"] = method
+    cache.set(key, draft, 10 * 60)
+
+    needed = ["method", "name", "number"] + (["bank", "iban"] if method == "bank" else [])
+    missing = [f for f in needed if not draft.get(f)]
+    if method and method not in ("easypaisa", "jazzcash", "bank"):
+        missing = ["method (easypaisa, jazzcash ya bank)"]
+    if "file_id" not in draft:
+        missing.append("QR image (attach karein)")
+    if missing:
+        if starting and not fields:
+            return _ACC_HELP, None, ["cancel"]
+        return "Abhi ye baqi hai: " + ", ".join(missing), None, ["cancel"]
+
+    body = {"method": method, "account_holder_name": draft["name"], "account_number": draft["number"]}
+    for source, target in (("bank", "bank_name"), ("iban", "iban"), ("title", "title")):
+        if draft.get(source):
+            body[target] = draft[source]
+    action = {"method": "POST", "path": "admin/payments/accounts/", "body": None, "params": None,
+              "data": body, "file_id": draft["file_id"], "done": "Payment account ban gaya."}
+    cache.delete(key)
+    cache.delete(f"multi_agent:admin:{user.id}:{session_key}")
+    cache.set(f"multi_agent:direct:{user.id}:{session_key}", action, PENDING_SECONDS)
+    shown = "\n".join(f"- {k.replace('_', ' ')}: {v}" for k, v in body.items())
+    return (f"Naya payment account banega (QR image ke sath):\n{shown}\n"
+            "Karne ke liye 'confirm' likhein, warna 'cancel'."), None, SUGGESTIONS
+
+
+def handle(user_message, user, session_key, trusted=True, file_id=None):
     """(text, None, suggestions) ya None."""
     text = (user_message or "").strip()
     key = f"multi_agent:direct:{user.id}:{session_key}"
@@ -301,7 +386,14 @@ def handle(user_message, user, session_key, trusted=True):
         if not trusted:
             return NEEDS_TOKEN, None, []
         try:
-            data = call(pending["method"], pending["path"], user, params=pending["params"], body=pending["body"])
+            extra = {}
+            if pending.get("file_id"):
+                image = _upload(pending["file_id"], user)
+                if image is None:
+                    return "QR image nahi mili, dobara attach karein.", None, []
+                extra = {"files": {"qr_image": image}, "data": pending["data"]}
+            data = call(pending["method"], pending["path"], user, params=pending["params"], body=pending["body"],
+                        **extra)
         except Exception as exc:
             logger.warning("[multi_agent] direct action %s fail: %s", pending["path"], exc)
             return f"Ye kaam nahi hua: {public_error(exc)}", None, []
@@ -313,6 +405,10 @@ def handle(user_message, user, session_key, trusted=True):
         cache.delete(key)
         if _CANCEL.match(text):
             return "Theek hai, koi badlav nahi hua.", None, []
+
+    drafted = _account_draft(text, user, session_key, file_id, trusted)
+    if drafted is not None:
+        return drafted
 
     try:
         planned = _plan(text, user)

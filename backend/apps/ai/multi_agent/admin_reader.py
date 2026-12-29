@@ -76,13 +76,13 @@ def _numbers_in(data):
         yield _number(data)
 
 
-def try_admin(user_message, chat_history=None, user=None, session_key="", verified=False, trusted=True):
+def try_admin(user_message, chat_history=None, user=None, session_key="", verified=False, trusted=True, file_id=None):
     """Jawab admin ki zuban me (preview aur "Ho gaya" bhi)."""
     if base.enabled() and getattr(user, "role", None) == "admin":
         user_message, chat_history, question = typo.check(user_message, chat_history, session_key)
         if question:
             return question, None, ["haan", "nahi"]
-    reply = _try_admin(user_message, chat_history, user, session_key, verified, trusted)
+    reply = _try_admin(user_message, chat_history, user, session_key, verified, trusted, file_id)
     if reply is None:
         return None
     try:
@@ -94,7 +94,7 @@ def try_admin(user_message, chat_history=None, user=None, session_key="", verifi
         return reply
 
 
-def _try_admin(user_message, chat_history=None, user=None, session_key="", verified=False, trusted=True):
+def _try_admin(user_message, chat_history=None, user=None, session_key="", verified=False, trusted=True, file_id=None):
     try:
         text_in = user_message or ""
         if not base.enabled() or user is None or getattr(user, "role", None) != "admin":
@@ -105,7 +105,7 @@ def _try_admin(user_message, chat_history=None, user=None, session_key="", verif
         if verified:
             # jin ka MCP tool nahi un ke badlav: seedha API (preview + confirm)
             from .direct_actions import handle as direct_actions
-            reply = direct_actions(text_in, user, session_key, trusted=trusted)
+            reply = direct_actions(text_in, user, session_key, trusted=trusted, file_id=file_id)
             if reply is not None:
                 return reply
             # Step 4b: payment / return / complaint ke badlav (preview + confirm)

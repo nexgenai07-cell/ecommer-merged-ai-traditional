@@ -96,14 +96,15 @@ _SECRET_KEY = re.compile(r"token$|secret|password|otp|session|_url$|^url$|image|
 _PAGE_ROWS = 50
 
 
-def call(method, path, user, params=None, body=None):
+def call(method, path, user, params=None, body=None, files=None, data=None):
     """API call isi user ke JWT se (user None = guest). Jawab ka andar wala data."""
     _, token_override = _load()
     from common.api_client import client
     token = str(AccessToken.for_user(user)) if user is not None and user.is_authenticated else None
     ctx = token_override.set(token)
     try:
-        data = client.request(method, path, params=params, json=body)
+        extra = {"files": files, "data": data} if files else {}
+        data = client.request(method, path, params=params, json=body, **extra)
     finally:
         token_override.reset(ctx)
     data = data.get("data") if isinstance(data, dict) and "status_code" in data else data
