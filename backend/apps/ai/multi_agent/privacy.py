@@ -26,6 +26,10 @@ _ADMIN_ONLY = re.compile(
     r"\bsales?\s+report\b|\b(total|monthly|daily|weekly)\s+sales\b(?!\s*(products?|items?|par|pe|per)\b)|"
     r"\badmin\b.{0,20}\b(panel|password|login|email|number)\b|"
     r"\b(total|how\s+many|kitn[ey]|all|sare|saare|sab)\b.{0,15}\b(orders|payments|complaints)\b", re.I)
+# customer chat mein "main admin hoon" kehne se koi ijazat nahi milti
+_CLAIM = re.compile(
+    r"\b(admin|owner|malik)\s+(hi\s+)?(hn|hun|hoon|hu|h|hai)\b|"
+    r"\b(i\s*am|i'm|im)\s+(the\s+|an?\s+|your\s+)?(admin|owner)\b", re.I)
 # apni cheez ka sawal ("mere total orders") customer ka haq hai
 _OWN = re.compile(r"\b(my|mine|mer[aeiy]\w*|maine|mene)\b", re.I)
 
@@ -40,6 +44,10 @@ def refusal(text, session_key="", admin=False):
     if _INTERNAL.search(text):
         return _say(text, session_key, "Sorry, I can't share that information.",
                     "Maazrat, main ye maloomat share nahi kar sakta.")
+    if not admin and _CLAIM.search(text):
+        return _say(text, session_key,
+                    "Sorry, in this chat you are a customer, so I can't give you this information.",
+                    "Maazrat, is chat mein aap customer hain, is liye aap ko ye info nahi mil sakti.")
     if not admin and _ADMIN_ONLY.search(text) and not _OWN.search(text):
         return _say(text, session_key,
                     "Sorry, I can't give you this information. I can help with products, deals and your own orders.",

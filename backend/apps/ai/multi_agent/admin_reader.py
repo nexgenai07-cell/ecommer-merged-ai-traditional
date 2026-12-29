@@ -12,7 +12,7 @@ import re
 
 from django.utils import timezone
 
-from . import base, language, loop, privacy, registry
+from . import base, language, loop, privacy, registry, typo
 from .ai_client import client
 from .catalog import _chat, _history, _number, _slim, _write_answer
 from .tool_runner import run_tool
@@ -78,6 +78,10 @@ def _numbers_in(data):
 
 def try_admin(user_message, chat_history=None, user=None, session_key="", verified=False, trusted=True):
     """Jawab admin ki zuban me (preview aur "Ho gaya" bhi)."""
+    if base.enabled() and getattr(user, "role", None) == "admin":
+        user_message, chat_history, question = typo.check(user_message, chat_history, session_key)
+        if question:
+            return question, None, ["haan", "nahi"]
     reply = _try_admin(user_message, chat_history, user, session_key, verified, trusted)
     if reply is None:
         return None

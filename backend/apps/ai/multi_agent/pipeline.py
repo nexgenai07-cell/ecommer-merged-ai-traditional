@@ -4,7 +4,7 @@ Customer chat ka aik hi darwaza:
 guardrails -> salam/shukriya (bina model) -> cache -> checkout -> guest cart -> compare -> sales -> trending -> naya agent -> purana agent
 -> output guard -> trace.
 """
-from . import base, guardrails, language, observe, old_agent, privacy, reply_cache, scope
+from . import base, guardrails, language, observe, old_agent, privacy, reply_cache, scope, typo
 from .catalog import try_catalog
 from .checkout import try_checkout
 from .compare import try_compare
@@ -16,6 +16,10 @@ from .trending import try_trending
 def respond(user_message, fallback, chat_history=None, user=None, image=None, session_key="", use_cache=True,
             translate=True):
     """Jawab hamesha customer ki zuban me."""
+    if base.enabled() and not image and not guardrails.check_input(user_message):
+        user_message, chat_history, question = typo.check(user_message, chat_history, session_key)
+        if question:
+            return question, [], ["haan", "nahi"]
     reply = _respond(user_message, fallback, chat_history, user, image, session_key, use_cache)
     if not (translate and base.enabled()):
         return reply
