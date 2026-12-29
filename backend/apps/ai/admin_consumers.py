@@ -14,7 +14,7 @@ from apps.ai.multi_agent.admin_reader import try_admin
 from apps.ai import admin_auth
 from apps.ai.multi_agent import old_agent
 
-MAX_HISTORY_MESSAGES = 12
+MAX_HISTORY_MESSAGES = 40
 
 logger = logging.getLogger(__name__)
 FRIENDLY_ERROR_MESSAGE = "Sorry, kuch masla ho gaya hai. Please thodi dair baad dobara koshish karein."

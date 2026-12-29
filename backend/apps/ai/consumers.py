@@ -44,7 +44,7 @@ def _json_safe(obj):
         return [_json_safe(v) for v in obj]
     return obj
 
-MAX_HISTORY_MESSAGES = 12
+MAX_HISTORY_MESSAGES = 40
 IDLE_THRESHOLD_SECONDS = 30
 IDLE_NUDGE_TTL_SECONDS = 60 * 60 * 6   # NEW — 6 ghante, ek poori chat session ke liye kaafi
 

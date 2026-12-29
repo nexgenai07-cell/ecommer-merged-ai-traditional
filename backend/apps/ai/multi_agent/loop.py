@@ -71,7 +71,7 @@ def needs_followup(agent, user_message, last_round_tools):
 
 
 # ---------------------------------------------------------------- chhote madadgaar
-def history_messages(chat_history, limit=4, max_chars=1500):
+def history_messages(chat_history, limit=20, max_chars=4000):
     """Maujooda history ({'role': 'user'|'model', 'parts': [text]}) -> OpenAI-style messages (pichli `limit` baatein)."""
     out = []
     items = [i for i in (chat_history or []) if isinstance(i, dict)]

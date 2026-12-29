@@ -108,6 +108,11 @@ def _try_admin(user_message, chat_history=None, user=None, session_key="", verif
             reply = handle(text_in, user, session_key, trusted=trusted)
             if reply is not None:
                 return reply
+            # saare / baqi products
+            from .product_list import handle as product_list
+            reply = product_list(text_in, chat_history, user=user, admin=True, session_key=session_key)
+            if reply is not None:
+                return reply
             # category ke saare products
             from .category_products import handle as category_products
             reply = category_products(text_in, user)

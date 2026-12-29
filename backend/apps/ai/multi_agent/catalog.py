@@ -98,7 +98,7 @@ def _history(chat_history):
     """LangChain messages -> loop.py wala format."""
     return [
         {"role": "model" if m.type == "ai" else "user", "parts": [m.content]}
-        for m in (chat_history or [])[-4:]
+        for m in (chat_history or [])[-20:]
         if isinstance(m.content, str)
     ]
 

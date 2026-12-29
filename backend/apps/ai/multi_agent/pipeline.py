@@ -56,6 +56,14 @@ def _respond(user_message, fallback, chat_history=None, user=None, image=None, s
             observe.finish(trace, "no_model", answer)
             return answer, [], []
 
+        # saare / baqi products (cache se pehle: "next" pichli baat par depend karta hai)
+        if not image:
+            from .product_list import handle as product_list
+            listed = product_list(user_message, chat_history, session_key=session_key)
+            if listed is not None:
+                observe.finish(trace, "product_list", listed[0])
+                return listed
+
         cacheable = use_cache and reply_cache.usable(user_message, user, image)
         if cacheable:
             saved = reply_cache.get(user_message, session_key)

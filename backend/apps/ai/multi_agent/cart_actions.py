@@ -26,8 +26,7 @@ logger = logging.getLogger("ai.multi_agent")
 
 PENDING_SECONDS = 5 * 60
 SUGGESTIONS = ["confirm", "cancel"]   # website par ye chips ban kar dikhte hain
-# order wale preview me "cancel" confusing hai, is liye "rehne do"
-ORDER_SUGGESTIONS = ["confirm", "rehne do"]
+ORDER_SUGGESTIONS = ["confirm", "cancel"]
 
 _CONFIRM = re.compile(r"^\s*/?(haan\s+|yes\s+)?confirm(\s+(karo|kar\s*do|krdo|kro))?\s*[.!]*\s*$", re.I)
 _CANCEL = re.compile(r"^\s*(/?cancel(\s+(karo|kar\s*do|krdo|kro))?|nahi|no|rehne\s*do)\s*[.!]*\s*$", re.I)
@@ -223,8 +222,8 @@ def handle(user_message, user, session_key, language=None):
             return (message, [], []) if message else None
         cache.set(key, action, PENDING_SECONDS)
         logger.warning("[multi_agent] preview: %s", action["tool"])
-        ask = say("Write 'confirm' to do it, or 'rehne do' to leave it.",
-                  "Karne ke liye 'confirm' likhein, warna 'rehne do'.")
+        ask = say("Write 'confirm' to do it, or 'cancel' to leave it.",
+                  "Karne ke liye 'confirm' likhein, chhorne ke liye 'cancel'.")
         return f"{message}\n{ask}", [], ORDER_SUGGESTIONS
 
     kind = order_actions.intent(text)
@@ -238,8 +237,8 @@ def handle(user_message, user, session_key, language=None):
             return (message, [], []) if message else None
         cache.set(key, action, PENDING_SECONDS)
         logger.warning("[multi_agent] preview: %s", action["tool"])
-        ask = say("Write 'confirm' to do it, or 'rehne do' to leave it.",
-                  "Karne ke liye 'confirm' likhein, warna 'rehne do'.")
+        ask = say("Write 'confirm' to do it, or 'cancel' to leave it.",
+                  "Karne ke liye 'confirm' likhein, chhorne ke liye 'cancel'.")
         return f"{message}\n{ask}", [], ORDER_SUGGESTIONS
 
     if not (_CART.search(text) and _CHANGE.search(text)) or _NOT_HERE.search(text):

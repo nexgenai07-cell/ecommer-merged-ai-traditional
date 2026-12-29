@@ -19,7 +19,7 @@ import re
 from django.core.cache import cache
 from django.utils import timezone
 
-from . import base
+from . import base, loop
 from .ai_client import client
 from .catalog import _history, _number, _slim, _write_answer
 from .privacy import action_label, done_message, public_error
@@ -52,6 +52,10 @@ _TOPICS = {
                         r"customer|complaint|return|\bqr\b|payment|\bsku\b|behavio|inventory|\bORD-", re.I),
     "customer": re.compile(r"address|profile|notif|review|message|complaint|return|discount|coupon|cart|wishlist", re.I),
 }
+
+
+_FOLLOWUP = re.compile(r"\b(is|us|un|in|ye|yeh|wo|woh|iski|uski|unki|inki|it|its|that|those|them|detail\w*|dikhao|"
+                       r"batao|btao|aur|next|more)\b", re.I)
 
 
 def enabled():
@@ -220,10 +224,20 @@ def handle(user_message, user, session_key, role, chat_history=None, limited=Fal
     try:
         text = (user_message or "").strip()
         # admin ka purana agent nahi raha, is liye admin ke liye ye hamesha on hai
-        if (role != "admin" and not enabled()) or role not in _TOPICS or not _TOPICS[role].search(text):
+        if (role != "admin" and not enabled()) or role not in _TOPICS:
             return None
+        history = _history(chat_history)
+        # "us ki detail dikhao" jaisa follow-up: mauzu pichli baat se. Is mein sirf padhne wale tools.
+        followup = False
+        if not _TOPICS[role].search(text):
+            last = next((str(m.content) for m in reversed(chat_history or []) if m.type == "human"), "")
+            followup = bool(_FOLLOWUP.search(text) and _TOPICS[role].search(last))
+            if not followup:
+                return None
         reads = ADMIN_READS if role == "admin" else CUSTOMER_READS
         writes = ADMIN_WRITES if role == "admin" else CUSTOMER_WRITES
+        if followup:
+            writes = []
         if limited:   # token nahi: sirf purane agent jitne badlav
             from .admin_actions import BASIC_TOOLS
             writes = [name for name in writes if name in BASIC_TOOLS]
@@ -236,7 +250,10 @@ def handle(user_message, user, session_key, role, chat_history=None, limited=Fal
             "an id and the message gives a name, call a list or search tool first. If something required is missing, "
             "or no tool fits, reply without calling a tool."
         )
-        messages = [{"role": "system", "content": system}, {"role": "user", "content": text}]
+        messages = [{"role": "system", "content": system + " Earlier messages of this chat are only for understanding "
+                     "what the user refers to."}]
+        messages += loop.history_messages(history)
+        messages.append({"role": "user", "content": text})
         seen_ids, blocks = set(), []
         allowed = {float(n) for n in re.findall(r"\d+(?:\.\d+)?", text.replace(",", ""))}
 
@@ -263,7 +280,7 @@ def handle(user_message, user, session_key, role, chat_history=None, limited=Fal
                     prefix = "admin" if role == "admin" else "cart"
                     target = re.search(r"^- (?:product|category|discount): #\d+ (.+)$", preview, re.M)
                     item_name = target.group(1) if target else (args.get("data") or {}).get("name")
-                    no = "cancel" if role == "admin" else "rehne do"
+                    no = "cancel"
                     cache.set(f"multi_agent:{prefix}:{user.id}:{session_key}",
                               {"tool": name, "args": args, "label": action_label(name), "generic": True,
                                "done": done_message(name, item_name)},
@@ -295,7 +312,7 @@ def handle(user_message, user, session_key, role, chat_history=None, limited=Fal
         )
         language = ("Reply in Urdu script." if re.search(r"[\u0600-\u06FF]", text)
                     else "Reply in Latin letters (English or Roman Urdu), never Urdu script.")
-        answer = _write_answer(text, _history(chat_history), blocks, language, allowed, prompt=prompt)
+        answer = _write_answer(text, history, blocks, language, allowed, prompt=prompt)
         return (answer, [], []) if answer else None
     except ToolError as exc:
         logger.warning("[multi_agent] extended tool fail: %s", exc)
