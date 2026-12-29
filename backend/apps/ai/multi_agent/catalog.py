@@ -13,6 +13,7 @@ import json
 import logging
 import re
 
+from .stock import in_stock
 from . import base, loop, registry
 from .ai_client import client
 from .tool_runner import run_tool
@@ -155,7 +156,8 @@ def _plain_list(products):
 
 def _write_answer(user_message, history, blocks, language_hint, allowed, prompt=None):
     messages = [{"role": "system",
-                 "content": (prompt or ANSWER_PROMPT) + "Do not use tables. Write Rs before every amount of money. Do not add a closing summary or any claim "
+                 "content": (prompt or ANSWER_PROMPT) + ("" if prompt and "markdown table" in prompt else "Do not use tables. ")
+                 + "Write Rs before every amount of money. Do not add a closing summary or any claim "
                  "about all items together (such as one discount percentage for everything); state a percentage only "
                  "on the line of the item it belongs to, copied from its data.\n" + language_hint + "\n\nSTORE DATA:\n" + "\n\n".join(blocks)}]
     messages += loop.history_messages(history)
@@ -250,7 +252,7 @@ def try_catalog(user_message, chat_history=None, user=None, image=None, session_
         for p in found:
             category = p.get("category")
             cards.append({
-                "product_id": p.get("id"),
+                "in_stock": in_stock(p), "product_id": p.get("id"),
                 "category_id": category.get("id") if isinstance(category, dict) else category,
                 "name": p.get("name"),
                 "price": p.get("final_price") or p.get("price"),

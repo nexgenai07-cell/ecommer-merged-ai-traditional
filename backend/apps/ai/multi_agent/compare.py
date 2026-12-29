@@ -7,6 +7,7 @@ get_product) se aata hai, is liye price aur details ghalat nahi ban sakti.
 import logging
 import re
 
+from .stock import in_stock
 from . import base
 from .cart_actions import _matches, _words
 from .catalog import was_price
@@ -87,7 +88,7 @@ def _card(product):
     primary = next((i for i in images if i.get("is_primary")), images[0] if images else {})
     category = product.get("category")
     return {
-        "product_id": product.get("id"),
+        "in_stock": in_stock(product), "product_id": product.get("id"),
         "category_id": category.get("id") if isinstance(category, dict) else category,
         "name": product.get("name"),
         "price": _price(product),

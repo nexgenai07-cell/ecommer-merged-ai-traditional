@@ -6,6 +6,8 @@ import time
 import asyncio
 import base64
 import mimetypes
+import re
+from urllib.parse import parse_qs
 from decimal import Decimal   # NEW — FIX: Decimal→JSON-safe conversion ke liye
 from channels.generic.websocket import AsyncWebsocketConsumer
 from asgiref.sync import sync_to_async
@@ -13,6 +15,7 @@ from django.core.cache import cache   # NEW — FIX: idle-nudge flag ko reconnec
 
 from apps.ai.multi_agent import old_agent
 from apps.ai.multi_agent.pipeline import respond
+from apps.ai.multi_agent.chat_cart import guest_cart_key
 from apps.ai import admin_auth
 from apps.ai.models import ChatSession
 from apps.ai.chat_turns import ChatTurnMixin, FRIENDLY_ERROR_MESSAGE
@@ -68,6 +71,10 @@ class ChatConsumer(ChatTurnMixin, AsyncWebsocketConsumer):
         self.token = extract_token_from_scope(self.scope)
         client = self.scope.get('client')
         self.client_ip = client[0] if client else None
+        # guest ki cart ID: ws/...?cart_session=<X-Cart-Session>
+        query = parse_qs(self.scope.get('query_string', b'').decode())
+        value = (query.get('cart_session') or [''])[0]
+        self.cart_session = value if re.fullmatch(r'[\w-]{8,128}', value) else ''
 
         self.room_group_name = f"chat_{self.session_key}"
         await self.channel_layer.group_add(self.room_group_name, self.channel_name)
@@ -235,6 +242,7 @@ class ChatConsumer(ChatTurnMixin, AsyncWebsocketConsumer):
                                      turn.file_id, self.session_key)
 
         # guardrails -> cache -> naye agents -> purana agent (fallback), sab ka trace
+        guest_cart_key.set(getattr(self, 'cart_session', ''))
         output, products, suggestions = respond(
             turn.text,
             fallback=lambda: old_agent.reply_without_old(turn.text, user, attachment_image, self.session_key),

@@ -7,6 +7,7 @@ Code se banta hai (bina model).
 import logging
 import re
 
+from .stock import in_stock
 from . import language
 from .category_products import _all_rows, _line
 from .tool_runner import ToolError
@@ -80,6 +81,6 @@ def handle(text, chat_history, user=None, admin=False, session_key=""):
         category, image = p.get("category"), p.get("primary_image")
         if isinstance(image, dict):
             image = image.get("image_url") or image.get("image") or image.get("url")
-        cards.append({"product_id": p.get("id"), "name": p.get("name"), "price": price, "image": image,
+        cards.append({"in_stock": in_stock(p), "product_id": p.get("id"), "name": p.get("name"), "price": price, "image": image,
                       "category_id": category.get("id") if isinstance(category, dict) else category})
     return head + "\n" + "\n".join(lines), cards, []

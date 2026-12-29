@@ -78,6 +78,5 @@ def _admin_help(message):
     if re.match(r"^\s*(hi|hello|hey|salam|assalam\s*[ou]?\s*alaikum|aoa)\W*$", message or "", re.I):
         return "Wa alaikum assalam! Store mein kya manage karna hai?", None, chips
     logger.warning("[admin_help] samajh nahi aaya: %r", str(message)[:100])
-    return ("Main samajh nahi saka. Poora kaam likhein, jaise 'sales report dikhao', 'products dikhao', "
-            "'product 12 ki price 1500 kar do', 'category Toys banao' ya "
-            "'ORD-2026-00001 payment approve karo'."), None, chips
+    return ("Is sawal ka data mujhe abhi nahi mila. Thori tafseel ke sath poochein, jaise 'is mahine ki "
+            "sales report table mein', 'har din kya items sell hue' ya 'pending orders dikhao'."), None, chips

@@ -7,6 +7,7 @@ button se item sahi cart me jata hai. Login customer ka kaam cart_actions.py kar
 import logging
 import re
 
+from .stock import in_stock
 from . import base
 from .tool_runner import run_tool
 
@@ -36,7 +37,7 @@ def _card(product):
     if isinstance(image, dict):
         image = image.get("image_url") or image.get("image")
     return {
-        "product_id": product.get("id"),
+        "in_stock": in_stock(product), "product_id": product.get("id"),
         "category_id": category.get("id") if isinstance(category, dict) else category,
         "name": product.get("name"),
         "price": product.get("final_price") or product.get("price"),
@@ -76,6 +77,9 @@ def try_guest_cart(user_message, chat_history=None, user=None, image=None, sessi
             return say(f"I could not find '{query}'.", f"'{query}' nahi mila."), [], []
 
         cards = [_card(p) for p in rows[:4]]
+        if all(c["in_stock"] is False for c in cards):
+            names = ", ".join(str(c["name"]) for c in cards)
+            return (say(f"{names} is out of stock right now.", f"{names} abhi out of stock hai."), cards, [])
         lines = "\n".join(f"- {c['name']}: Rs {c['price']}" for c in cards)
         logger.warning("[multi_agent] guest cart: %s cards", len(cards))
         return (say(f"Tap 'Add to Cart' on the card below. Choose size or colour if asked.\n{lines}",

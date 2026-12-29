@@ -11,6 +11,7 @@ import re
 
 from django.db.models import Sum
 
+from .stock import in_stock
 from . import base
 from .catalog import was_price
 from .tool_runner import ToolError, run_tool
@@ -77,7 +78,7 @@ def try_trending(user_message, image=None, session_key=""):
             lines.append(line)
             category = product.get("category")
             cards.append({
-                "product_id": product.get("id"),
+                "in_stock": in_stock(product), "product_id": product.get("id"),
                 "category_id": category.get("id") if isinstance(category, dict) else category,
                 "name": product.get("name"),
                 "price": price,

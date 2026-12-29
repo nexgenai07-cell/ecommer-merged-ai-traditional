@@ -56,6 +56,14 @@ def _respond(user_message, fallback, chat_history=None, user=None, image=None, s
             observe.finish(trace, "no_model", answer)
             return answer, [], []
 
+        # add to cart / buy: variants -> add -> checkout
+        if not image:
+            from .chat_cart import handle as chat_cart
+            added = chat_cart(user_message, user, session_key, english)
+            if added is not None:
+                observe.finish(trace, "chat_cart", added[0])
+                return added
+
         # jin ka MCP tool nahi: seedha API
         if not image:
             from .direct_api import handle as direct_api

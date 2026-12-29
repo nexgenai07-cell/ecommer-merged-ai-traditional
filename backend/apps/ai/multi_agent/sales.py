@@ -8,6 +8,7 @@ try_sales() None de to aage catalog agent / purana agent chalta hai.
 import logging
 import re
 
+from .stock import in_stock
 from . import base
 from .catalog import was_price
 from .tool_runner import _load
@@ -86,7 +87,7 @@ def try_sales(user_message, chat_history=None, image=None, session_key=""):
             if isinstance(image_url, dict):
                 image_url = image_url.get("image_url") or image_url.get("image") or image_url.get("url")
             cards.append({
-                "product_id": p.get("id"),
+                "in_stock": in_stock(p), "product_id": p.get("id"),
                 "category_id": category.get("id") if isinstance(category, dict) else category,
                 "name": p.get("name"),
                 "price": p.get("final_price") or p.get("price"),
