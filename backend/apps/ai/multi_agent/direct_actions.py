@@ -5,8 +5,6 @@ Koi model nahi. Har badlav pehle PREVIEW dikhata hai, "confirm" par hi chalta ha
 admin_reader.try_admin() isay sirf VERIFIED admin ke liye bulata hai.
 """
 import logging
-import mimetypes
-import os
 import re
 
 from django.core.cache import cache
@@ -199,9 +197,9 @@ def _social(text, head, user):
 
 
 def _campaign(text, head, user):
-    if not _has(r"\bcampaign\b", head):
+    if not _has(r"\bcampaign\b|\bsale\s*#?\s*\d+", head):
         return None
-    found = re.search(r"\bcampaign\s*#?\s*(\d+)\b", head, re.I)
+    found = re.search(r"\b(?:campaign|sale)\s*#?\s*(\d+)\b", head, re.I)
     if not found:
         if not _has(_CREATE, head):
             return None
@@ -307,10 +305,17 @@ def _upload(file_id, user):
         return None
     with upload.file.open("rb") as stream:
         content = stream.read()
-    name = os.path.basename(upload.file.name)
-    if "." not in name:
-        name += ".png"
-    return name, content, mimetypes.guess_type(name)[0] or "image/png"
+    # Storage ke naam mein extension ghayab / ghalat ho sakti hai (jaise "...2.45.12 PM"),
+    # is liye naam image ke asli bytes se banta hai. Upload sirf JPEG / PNG / WEBP leta hai.
+    if content.startswith(b"\x89PNG"):
+        ext, mime = "png", "image/png"
+    elif content.startswith(b"\xff\xd8"):
+        ext, mime = "jpg", "image/jpeg"
+    elif content[:4] == b"RIFF" and content[8:12] == b"WEBP":
+        ext, mime = "webp", "image/webp"
+    else:
+        return None
+    return f"payment-qr.{ext}", content, mime
 
 
 def _account_draft(text, user, session_key, file_id, trusted):
@@ -324,6 +329,8 @@ def _account_draft(text, user, session_key, file_id, trusted):
         if found:
             name = found.group(1).lower()
             fields["method" if name == "type" else name] = found.group(2)
+    # "method: ... | number: ..." akela bhi naya account shuru karta hai
+    starting = starting or (draft is None and "method" in fields and "number" in fields)
 
     if draft is None and not starting:
         return None

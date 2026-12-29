@@ -26,6 +26,7 @@ class Route(NamedTuple):
     fields: Optional[tuple] = None     # None = saare mehfooz fields
     params: tuple = ()                 # pattern ke named groups jo query params banenge
     public: bool = False               # True = login ke baghair bhi
+    static: tuple = ()                 # hamesha jane wale query params
 
 
 _CHANGE = re.compile(r"\b(add|create|bana\w*|delete|remove|hata\w*|update|change|badal\w*|edit|set|approve|reject|"
@@ -37,6 +38,11 @@ _ACCOUNT_FIELDS = ("id", "method_display", "title", "account_holder_name", "acco
 _SALE_FIELDS = ("id", "name", "discount_type", "discount_value", "scope", "status", "starts_at", "ends_at")
 _POST_FIELDS = ("id", "platform", "status", "caption", "scheduled_at", "published_at")
 _PHONE = r"(?:.*?(?P<phone_number>(?<!\d)(?:\+?92|0)3\d{9}(?!\d)))?"
+
+# "sales dikhao" = sale campaigns. Report / kamai / tareekh wale sawal yahan se nahi, sales report se.
+_SALES = (r"^(?!.*\b(report|revenue|profit|kamai|total|summary|analytics|dashboard|aaj|today|kal|yesterday|"
+          r"week\w*|hafte?|month\w*|mahin\w*|year\w*|saal|daily|best|trend\w*|order\w*|price)\b)"
+          r"(?=.*\b(sales|campaigns?|sale(?=.*\b(dikha\w*|show|list|kon\w*|kitn\w*|chal\w*|lagi|khatam|scheduled)\b))\b)")
 
 # Tarteeb aham hai: khaas (specific) raasta upar, aam neeche.
 ADMIN = (
@@ -70,11 +76,17 @@ ADMIN = (
     # ---- refunds, sale campaigns, store setup
     Route("Pending refunds", r"\brefunds?\b", "admin/orders/refunds/pending/",
           ("order_number", "amount", "payment_method", "customer_name", "customer_phone")),
-    Route("Active campaigns", r"\b(active|live)\s+(sale\s+)?campaigns?\b", "products/sales/active/", None,
-          public=True),
-    Route("Sale campaign", r"\b(?:campaign|sale\s*#)\s*#?\s*(?P<id>\d+)\b", "products/sales/{id}/",
+    Route("Sale", r"\b(?:campaign|sale)\s*#?\s*(?P<id>\d+)\b(?!\s*(?:%|percent))", "products/sales/{id}/",
           _SALE_FIELDS + ("products", "categories", "allow_coupons")),
-    Route("Sale campaigns", r"\bcampaigns?\b", "products/sales/", _SALE_FIELDS),
+    Route("Chal rahi sales", _SALES + r"(?=.*\b(live|active|chal\w*|lagi|running)\b).*", "products/sales/",
+          _SALE_FIELDS, static=(("status", "live"),)),
+    Route("Scheduled sales", _SALES + r"(?=.*\b(scheduled|upcoming|aane\s*wali)\b).*", "products/sales/",
+          _SALE_FIELDS, static=(("status", "scheduled"),)),
+    Route("Khatam ho chuki sales", _SALES + r"(?=.*\b(ended|expired|finished|khatam|khtm)\b).*", "products/sales/",
+          _SALE_FIELDS, static=(("status", "ended"),)),
+    Route("Paused sales", _SALES + r"(?=.*\b(paused|ruki)\b).*", "products/sales/",
+          _SALE_FIELDS, static=(("status", "paused"),)),
+    Route("Sales", _SALES + r".*", "products/sales/", _SALE_FIELDS),
     Route("Store setup", r"\bonboarding\b|\bstore\s+setup\b", "stores/me/onboarding/"),
 )
 CUSTOMER = (
@@ -174,6 +186,7 @@ def handle(text, user, admin=False, session_key=""):
     path = route.path.format(**groups) if "{" in route.path else route.path
     params = {"page_size": _PAGE_ROWS}
     params.update({k: groups[k] for k in route.params if groups.get(k)})
+    params.update(dict(route.static))
     try:
         data = call("GET", path, user, params=params)
     except Exception as exc:
