@@ -1,17 +1,24 @@
 # PATH: apps/ai/multi_agent/category_products.py
 """
-ADMIN: "<naam> category ke products dikhao" -> us category ke SAARE products, code se (bina model),
-taake koi product chhoot na jaye.
+"<naam> (aur <naam>) ke products dikhao" -> har category ke SAARE products, code se (bina model),
+taake koi category ya product chhoot na jaye. Admin aur customer dono.
 """
+import difflib
 import logging
 import re
 
+from .stock import in_stock
 from .tool_runner import ToolError, run_tool
 
 logger = logging.getLogger("ai.multi_agent")
 
-_ASK = re.compile(r"(?=.*categor)(?=.*(product|item))", re.I | re.S)
+_PRODUCTS = re.compile(r"\b(products?|items?)\b", re.I)
 _CHANGE = re.compile(r"\b(add|create|bana\w*|delete|del|remove|hata\w*|update|change|badal\w*|edit|set|move)\b", re.I)
+# "grocery ki b", "aur testing wale": pichle sawal ka silsila
+_FOLLOWUP = re.compile(r"\b(b|bhi|bi|aur|also|too|wale|wali|walay)\b", re.I)
+# ye sawal is list ke nahi
+_OTHER = re.compile(r"\b(cheap\w*|sast\w*|mehng\w*|expensive|lowest|highest|order\w*|sales?|report|revenue|review\w*|"
+                    r"compare|cart|stock\s+kam|low\s+stock)\b", re.I)
 
 
 def _all_rows(tool, user):
@@ -40,6 +47,24 @@ def _in_category(product, category):
     return str(value).lower() in (str(category.get("id")), str(category.get("name")).lower())
 
 
+def _named(text, categories):
+    """Message mein jitni categories ka zikr hai (poora naam, naam ka aik lafz, ya chhoti spelling ghalti)."""
+    words = re.findall(r"[a-z0-9]+", text.lower())
+    parts = {}
+    for c in categories:
+        for word in re.findall(r"[a-z0-9]+", str(c.get("name") or "").lower()):
+            if len(word) >= 4:
+                parts.setdefault(word, []).append(c)
+    found = [c for c in categories
+             if c.get("name") and re.search(rf"(?<!\w){re.escape(c['name'])}(?!\w)", text, re.I)]
+    for word in words:
+        close = [word] if word in parts else (
+            difflib.get_close_matches(word, parts, n=1, cutoff=0.83) if len(word) >= 5 else [])
+        if close and len(parts[close[0]]) == 1 and parts[close[0]][0] not in found:
+            found.append(parts[close[0]][0])
+    return found
+
+
 def _line(p):
     price, final = p.get("price"), p.get("final_price")
     parts = [f"Rs {price}"]
@@ -53,21 +78,41 @@ def _line(p):
     return f"- {p.get('name')} (id {p.get('id')}): " + ", ".join(parts)
 
 
-def handle(text, user):
-    """(text, None, suggestions) ya None."""
-    if not _ASK.search(text or "") or _CHANGE.search(text):
+def _card(p):
+    category, image = p.get("category"), p.get("primary_image")
+    if isinstance(image, dict):
+        image = image.get("image_url") or image.get("image") or image.get("url")
+    return {"in_stock": in_stock(p), "product_id": p.get("id"), "name": p.get("name"),
+            "price": p.get("final_price") or p.get("price"), "image": image,
+            "category_id": category.get("id") if isinstance(category, dict) else category}
+
+
+def handle(text, user, chat_history=None, admin=True):
+    """(text, cards, suggestions) ya None."""
+    text = text or ""
+    if _CHANGE.search(text) or _OTHER.search(text):
         return None
+    if not _PRODUCTS.search(text):
+        asked = next((str(m.content) for m in reversed(chat_history or []) if m.type != "ai"), "")
+        if not (len(text.split()) <= 7 and _FOLLOWUP.search(text) and _PRODUCTS.search(asked)):
+            return None
     try:
-        named = [c for c in _all_rows("list_categories", user)
-                 if c.get("name") and re.search(rf"(?<!\w){re.escape(c['name'])}(?!\w)", text, re.I)]
+        named = _named(text, _all_rows("list_categories", user))
         if not named:
             return None
-        category = max(named, key=lambda c: len(c["name"]))
-        rows = [p for p in _all_rows("list_products", user) if _in_category(p, category)]
+        products = _all_rows("list_products", user)
     except ToolError as exc:
         logger.warning("[multi_agent] category products fail: %s", exc)
         return None
-    if not rows:
-        return f"'{category['name']}' category mein koi product nahi hai.", None, []
-    head = f"'{category['name']}' category mein {len(rows)} products hain:"
-    return head + "\n" + "\n".join(_line(p) for p in rows), None, []
+
+    blocks, cards = [], []
+    for category in named:
+        rows = [p for p in products if _in_category(p, category)]
+        if not rows:
+            blocks.append(f"'{category['name']}' category mein koi product nahi hai.")
+            continue
+        lines = [_line(p) if admin else f"- {p.get('name')}: Rs {p.get('final_price') or p.get('price')}"
+                 for p in rows]
+        blocks.append(f"'{category['name']}' category mein {len(rows)} products hain:\n" + "\n".join(lines))
+        cards += [_card(p) for p in rows]
+    return "\n\n".join(blocks), None if admin else cards, []

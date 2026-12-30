@@ -4,7 +4,7 @@ Customer chat ka aik hi darwaza:
 guardrails -> salam/shukriya (bina model) -> cache -> checkout -> guest cart -> compare -> sales -> trending -> naya agent -> purana agent
 -> output guard -> trace.
 """
-from . import base, guardrails, language, observe, old_agent, privacy, reply_cache, scope, typo
+from . import base, guardrails, language, multi, observe, old_agent, privacy, reply_cache, scope, typo
 from .catalog import try_catalog
 from .checkout import try_checkout
 from .compare import try_compare
@@ -20,7 +20,12 @@ def respond(user_message, fallback, chat_history=None, user=None, image=None, se
         user_message, chat_history, question = typo.check(user_message, chat_history, session_key)
         if question:
             return question, [], ["haan", "nahi"]
-    reply = _respond(user_message, fallback, chat_history, user, image, session_key, use_cache)
+    parts = multi.split(user_message) if base.enabled() and not image else None
+    if parts and not any(write for _, write in parts) and not guardrails.check_input(user_message):
+        replies = [_respond(part, fallback, chat_history, user, None, session_key, False) for part, _ in parts]
+        reply = ("\n\n".join(r[0] for r in replies), [c for r in replies for c in (r[1] or [])], replies[-1][2])
+    else:
+        reply = _respond(user_message, fallback, chat_history, user, image, session_key, use_cache)
     if not (translate and base.enabled()):
         return reply
     try:
@@ -71,6 +76,19 @@ def _respond(user_message, fallback, chat_history=None, user=None, image=None, s
             if direct is not None:
                 observe.finish(trace, "direct_api", direct[0])
                 return direct[0], [], direct[2]
+
+        # apne orders status ke mutabiq, aur category ke products (aik se zyada bhi)
+        if not image:
+            from .category_products import handle as category_products
+            from .full_list import mine
+            try:
+                listed = mine(user_message, user) or category_products(user_message, user, chat_history, admin=False)
+            except Exception:
+                observe.logger.exception("[multi_agent] order / category list fail")
+                listed = None
+            if listed is not None:
+                observe.finish(trace, "filtered_list", listed[0])
+                return listed
 
         # saare / baqi products (cache se pehle: "next" pichli baat par depend karta hai)
         if not image:
