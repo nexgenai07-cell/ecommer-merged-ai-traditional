@@ -31,6 +31,7 @@ from apps.ai.message_sanitization import (
     validate_message, escape_for_storage, unescape_for_context, MessageValidationError,
 )
 from apps.ai.multi_agent import admin_actions, cart_actions
+from apps.ai.multi_agent.tables import tabulate
 from apps.ai.rate_limiting import check_all_rate_limits
 from apps.ai.ws_auth import extract_token_from_scope, is_token_expired_or_invalid
 
@@ -101,6 +102,8 @@ def _history_before(session, message):
     history = []
     for row in rows:
         text = unescape_for_context(row.message)
+        if row.sender != 'user':     # AI ko table se pehle wala asal jawab
+            text = (row.metadata or {}).get('plain') or text
         history.append(HumanMessage(content=text) if row.sender == 'user' else AIMessage(content=text))
     return history
 
@@ -323,9 +326,11 @@ class ChatTurnMixin:
             return
 
         output, metadata, suggestions = generation.result()
+        plain, output = output, tabulate(output)
+        saved = {**(metadata or {}), "plain": plain} if output != plain else metadata
 
         if not stream:
-            message_id = await database_sync_to_async(commit)(turn, output, metadata)
+            message_id = await database_sync_to_async(commit)(turn, output, saved)
             await self.send_full(output, metadata, suggestions, message_id, turn)
             return
 
@@ -343,7 +348,7 @@ class ChatTurnMixin:
                 return
             payload = {"type": "message_chunk", "sender": "ai", "chunk": chunk, "done": index == len(chunks) - 1}
             if payload["done"]:
-                payload["message_id"] = await database_sync_to_async(commit)(turn, output, metadata)
+                payload["message_id"] = await database_sync_to_async(commit)(turn, output, saved)
                 payload["user_message_id"] = turn.user_message.id
                 payload["metadata"] = metadata
                 payload["suggestions"] = suggestions

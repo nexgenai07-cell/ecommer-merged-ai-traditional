@@ -307,7 +307,9 @@ def handle(user_message, user, session_key, role, chat_history=None, limited=Fal
             return None
         prompt = (
             "Answer the message using ONLY the data below. Copy every amount exactly. Include the id number of items "
-            "the user may want to change. At most 10 rows. Write natural sentences, not field names. Do not comment on "
+            "the user may want to change. Show every list of two or more items, and the details of any record, as a "
+            "markdown table with short, clear column names, one item per row, never as a paragraph. Show every row in "
+            "the data. For orders show the order number, never database ids or customer ids. Do not comment on "
             "what you did or did not change. No JSON, tool names or the word API.\n"
         )
         language = ("Reply in Urdu script." if re.search(r"[\u0600-\u06FF]", text)
