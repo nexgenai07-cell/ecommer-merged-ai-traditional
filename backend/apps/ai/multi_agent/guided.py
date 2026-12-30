@@ -7,6 +7,7 @@ Har badlav pehle preview, "confirm" par hi chalta hai.
 """
 import logging
 import re
+import secrets
 
 from django.core.cache import cache
 
@@ -32,20 +33,24 @@ _ELSEWHERE = re.compile(r"\b(orders?|discounts?|coupons?|reviews?|complaints?|re
 _CONTEXT = re.compile(r"\b(is|iss|us|ye|yeh|wo|woh)\b|\b(iski|iska|iske|uski|uska|uske)\b|\b(this|its|that)\b", re.I)
 
 _FIELDS = {
-    "name": r"name|naam", "price": r"price|qeemat|keemat", "stock": r"stock|quantity|qty",
+    "name": r"name|naam", "price": r"price|qeemat|keemat",
+    "purchase_price": r"purchase[\s_]*price|cost[\s_]*price|kharid\s*(?:price|qeemat|keemat)", "stock": r"stock|quantity|qty",
     "description": r"description|desc|tafseel", "category": r"category|categroy", "sku": r"sku",
     "active": r"is[\s_]*active|active|status", "color": r"colou?r|rang", "size": r"size",
 }
-_LABELS = {"name": "Name (naam)", "price": "Price (qeemat, Rs)", "stock": "Stock (quantity)",
+_LABELS = {"name": "Name (naam)", "price": "Price (qeemat, Rs)",
+           "purchase_price": "Purchase price (kharid, Rs)", "stock": "Stock (quantity)",
            "description": "Description", "category": "Category (naam)", "sku": "SKU", "active": "Active (haan / nahi)",
            "color": "Color", "size": "Size"}
 _ALLOWED = {
-    "product": ("name", "price", "stock", "description", "category", "sku", "active"),
+    "product": ("name", "price", "purchase_price", "stock", "description", "category", "sku", "active"),
     "category": ("name", "description", "active"),
-    "variant": ("color", "size", "price", "stock"),
+    "variant": ("color", "size", "price", "purchase_price", "stock"),
 }
-_REQUIRED = {"product": ("name", "price", "stock", "category"), "category": ("name",),
-             "variant": ("color", "size", "price", "stock")}
+_REQUIRED = {"product": ("name", "price", "purchase_price", "stock", "category"), "category": ("name",),
+             "variant": ("color", "size", "price", "purchase_price", "stock")}
+# "SKU: auto generate" jaisa jawab = khud bana do
+_AUTO_SKU = re.compile(r"(auto([\s-]*generate\w*)?|generate|khud(\s.*)?)", re.I)
 
 
 def _table(headers, rows):
@@ -91,7 +96,7 @@ def _fields(text, kind):
         value = re.sub(r"\b(kar\s*do|kr\s*do|karo|kro|krdo|kardo|rakh\s*do|hai|h)\s*[.!]*\s*$", "", value.strip(), flags=re.I)
         value = re.sub(r"(\s*[,;|]\s*|\s+(aur|or|and))+$", "", value.strip(), flags=re.I).strip(" ,;|.\"'")
         key = mark.lastgroup
-        if key in ("price", "stock"):
+        if key in ("price", "purchase_price", "stock"):
             number = re.search(r"\d+(?:\.\d+)?", value.replace(",", ""))
             value = number.group(0) if number else ""
         if value and not _UPDATE.fullmatch(value):
@@ -109,7 +114,7 @@ def _data_for(fields, user):
                 names = ", ".join(str(c.get("name")) for c in _categories(user))
                 return None, f"'{value}' category nahi mili. In mein se likhein: {names}"
             data["category_id"] = found[0]["id"]
-        elif key == "price":
+        elif key in ("price", "purchase_price"):
             data[key] = float(value)
         elif key == "stock":
             data[key] = int(float(value))
@@ -118,6 +123,15 @@ def _data_for(fields, user):
         else:
             data[key] = value
     return data, None
+
+
+def _make_sku(category, name):
+    """'Sports & Accessories', 'Sports Shoes' -> 'SPO-SPO-7K3Q'"""
+    def part(value):
+        return (re.sub(r"[^A-Za-z0-9]", "", str(value))[:3] or "PRD").upper()
+
+    tail = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(4))
+    return f"{part(category)}-{part(name)}-{tail}"
 
 
 def _current(item, key):
@@ -187,11 +201,12 @@ class _Flow:
                 missing = [k for k in missing if k not in ("color", "size")]
             if missing:
                 state["one"] = missing[0] if len(missing) == 1 else None
-                rows = [(_LABELS[k], fields.get(k, "? (zaroori)" if k in _REQUIRED[kind] else "(marzi)"))
+                rows = [(_LABELS[k], fields.get(k, "? (zaroori)" if k in _REQUIRED[kind]
+                                                 else "(khali chhorein to khud banega)" if k == "sku" else "(marzi)"))
                         for k in _ALLOWED[kind]]
-                example = {"product": "name: Sports Shoes, price: 2500, stock: 20, category: testing",
+                example = {"product": "name: Sports Shoes, price: 2500, purchase price: 1500, stock: 20, category: testing",
                            "category": "name: Toys, description: Bachon ke khilone",
-                           "variant": "color: red, size: M, price: 500, stock: 10"}[kind]
+                           "variant": "color: red, size: M, price: 500, purchase price: 300, stock: 10"}[kind]
                 title = f"'{state['name']}' ka naya variant" if kind == "variant" else f"Nayi {kind}"
                 return self.ask(state, f"{title} banane ke liye ye batayein:\n\n{_table(['Field', 'Value'], rows)}\n\n"
                                        f"Aise likhein: {example}")
@@ -202,6 +217,8 @@ class _Flow:
                                    f"{_table(['Field', 'Abhi'], rows)}\n\nSirf wo likhein jo badalna hai, "
                                    "jaise 'name: Naya Naam' ya 'description: ...'")
 
+        if mode == "create" and kind == "product" and _AUTO_SKU.fullmatch(fields.get("sku", "auto")):
+            fields["sku"] = _make_sku(fields["category"], fields["name"])
         data, problem = _data_for(fields, self.user)
         if problem:
             fields.pop("category", None)
@@ -324,6 +341,11 @@ class _Flow:
                             "(ye customer ko dikhegi), jaise 'screenshot ghalat hai'.")
         if _QUESTION.search(head):
             return None
+        # form ka poora jawab dobara bheja (purana form khatam ho chuka): ye nayi product hai
+        if re.match(r"\s*(name|naam)\s*[:=]", text, re.I):
+            fields = _fields(text, "product")
+            if {"name", "price", "stock", "category"} <= fields.keys():
+                return self.form({"kind": "product", "mode": "create", "fields": {}, "name": ""}, text)
         if (re.search(r"\b(sab|sare|saare|sary|saray|sari|all|tamam)\b", head, re.I) and not numbers
                 and re.search(r"\borders?\b", head, re.I) and len(_statuses(head)) == 2
                 and re.search(r"\b(kar|kr|karo|kro|krdo|kardo|mark|update)\b", head, re.I)):
