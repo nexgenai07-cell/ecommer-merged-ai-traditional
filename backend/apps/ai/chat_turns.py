@@ -91,7 +91,7 @@ def clear_pending(user_id, session_key):
     keys = [f"multi_agent:typo:{session_key}"]
     if user_id is not None:
         keys += [f"multi_agent:{name}:{user_id}:{session_key}"
-                 for name in ("cart", "admin", "direct", "direct_draft", "discount")]
+                 for name in ("cart", "admin", "direct", "direct_draft", "discount", "batch")]
     cache.delete_many(keys)
 
 

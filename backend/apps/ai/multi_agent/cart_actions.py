@@ -173,7 +173,8 @@ def _execute(pending, user, say):
         except ToolError as exc:
             logger.warning("[multi_agent] %s fail: %s", pending["tool"], exc)
             return say("That did not work, please try again.", "Ye kaam nahi hua, dobara koshish karein.")
-        return say(f"Done: {pending['label']}.", f"Ho gaya: {pending['label']}.")
+        return say(f"✅ Done, your request is complete: {pending['label']}.",
+                   f"✅ Aap ka kaam mukammal ho gaya hai: {pending['label']}.")
     try:
         run_tool(pending["tool"], pending["args"], user=user)
         items = _cart_items(user)
@@ -184,7 +185,8 @@ def _execute(pending, user, say):
     line = next((i for i in items if _item_label(i) == pending["label"]), None)
     now = say(f"Quantity in cart: {line.get('quantity')}.", f"Cart mein quantity: {line.get('quantity')}.") if line \
         else say("It is no longer in your cart.", "Ab ye cart mein nahi hai.")
-    return say(f"Done. {pending['label']}. {now}", f"Ho gaya. {pending['label']}. {now}")
+    return say(f"✅ Your cart has been updated: {pending['label']}. {now}",
+               f"✅ Aap ki cart update ho gayi hai: {pending['label']}. {now}")
 
 
 def handle(user_message, user, session_key, language=None):
@@ -209,7 +211,8 @@ def handle(user_message, user, session_key, language=None):
     if pending:
         cache.delete(key)
         if _CANCEL.match(text):
-            return say("Okay, nothing was changed.", "Theek hai, koi badlav nahi hua."), [], []
+            return say("❌ Okay, this has been cancelled. Nothing was changed.",
+                       "❌ Theek hai, ye kaam cancel kar diya gaya hai. Koi badlav nahi hua."), [], []
 
     extra = customer_extras.intent(text)
     if extra:

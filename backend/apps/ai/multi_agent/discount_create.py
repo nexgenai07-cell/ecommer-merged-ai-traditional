@@ -115,5 +115,5 @@ def handle(text, user, session_key, trusted=True):
              "Banane ke liye 'confirm' likhein, warna 'cancel'."]
     cache.set(f"multi_agent:admin:{user.id}:{session_key}",
               {"tool": "create_discount", "args": {"data": dict(draft)},
-               "done": f"Discount '{draft['code']}' ban gaya."}, 5 * 60)
+               "done": f"✅ Discount '{draft['code']}' kamyabi se ban gaya hai."}, 5 * 60)
     return "\n".join(lines), None, ["confirm", "cancel"]

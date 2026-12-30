@@ -110,4 +110,12 @@ def execute(pending, user, say):
             return say("This coupon could not be applied (invalid, expired or below the minimum amount).",
                        "Ye coupon nahi laga (ghalat, expire ya minimum amount se kam).")
         return say("That did not work, please try again.", "Ye kaam nahi hua, dobara koshish karein.")
-    return say(f"Done: {pending['label']}.", f"Ho gaya: {pending['label']}.")
+    name = pending["label"]
+    english, urdu = {
+        "add_to_wishlist": (f"{name} has been added to your wishlist.", f"{name} wishlist mein add ho gaya hai."),
+        "remove_from_wishlist": (f"{name} has been removed from your wishlist.", f"{name} wishlist se hata diya gaya hai."),
+        "apply_coupon": (f"Coupon {name} has been applied.", f"Coupon {name} lag gaya hai."),
+        "remove_coupon": ("The coupon has been removed.", "Coupon hata diya gaya hai."),
+        "create_product_review": (f"Your review for {name} has been submitted.", f"{name} ka review bhej diya gaya hai."),
+    }[pending["tool"]]
+    return say(f"✅ {english}", f"✅ {urdu}")

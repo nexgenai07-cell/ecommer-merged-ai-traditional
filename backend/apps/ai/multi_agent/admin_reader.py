@@ -102,6 +102,10 @@ def _try_admin(user_message, chat_history=None, user=None, session_key="", verif
         if secret:
             return secret, None, []
         if verified:
+            from .batch import handle as batch
+            reply = batch(text_in, user, session_key, trusted=trusted)
+            if reply is not None:
+                return reply
             from .daily_sales import handle as daily_sales
             reply = daily_sales(text_in)
             if reply is not None:

@@ -46,8 +46,15 @@ def _rows(data):
     return data.get("results", []) if isinstance(data, dict) else (data or [])
 
 
-def _action(tool, args, preview):
-    return {"tool": tool, "args": args}, preview
+def _action(tool, args, preview, done):
+    return {"tool": tool, "args": args, "done": f"✅ {done}"}, preview
+
+
+def _change_table(rows):
+    """[(detail, pehle, ab)] -> markdown table."""
+    lines = ["| Detail | Pehle | Ab hoga |", "|---|---|---|"]
+    lines += ["| " + " | ".join(str(c).replace("|", "/") for c in row) + " |" for row in rows]
+    return "\n".join(lines)
 
 
 def _plan(text, user):
@@ -59,13 +66,15 @@ def _plan(text, user):
         if reply:
             message = reply.group(1).strip()[:1000]
             return _action("admin_respond_to_complaint", {"complaint_id": number, "response": message},
-                           f"Complaint {number} par ye jawab jayega aur wo RESOLVED ho jayegi:\n{message}")
+                           f"Complaint {number} par ye jawab jayega aur wo RESOLVED ho jayegi:\n{message}",
+                           f"Complaint {number} par jawab bhej diya gaya hai aur wo resolve ho gayi hai.")
         if _NOT_A_COMMAND.search(text):
             return None
         for status, pattern in _STATUS:
             if re.search(pattern, text, re.I):
                 return _action("admin_update_complaint_status", {"complaint_id": number, "status": status},
-                               f"Complaint {number} ka status '{status}' hoga.")
+                               f"Complaint {number} ka status '{status}' hoga.",
+                               f"Complaint {number} ka status '{status}' ho gaya hai.")
         return None
 
     head = text.split(":", 1)[0]
@@ -87,29 +96,42 @@ def _plan(text, user):
         if len(rows) != 1:
             return None, f"{order_number} ki koi pending return request nahi mili."
         item, status = rows[0], "approved" if approve else "rejected"
+        table = _change_table([("Order", order_number, order_number),
+                               ("Customer", item.get("customer_name"), item.get("customer_name")),
+                               ("Wajah", item.get("reason"), item.get("reason")),
+                               ("Return status", "Pending", status.title())])
         return _action("admin_update_return_status", {"return_id": item["id"], "status": status},
-                       f"{order_number} ki return {status.upper()} hogi (customer: {item.get('customer_name')}, "
-                       f"wajah: {item.get('reason')}). Ye faisla badla nahi ja sakta.")
+                       f"{order_number} ki return {status.upper()} hogi:\n\n{table}\n\nYe faisla badla nahi ja sakta.",
+                       f"{order_number} ki return {status} ho gayi hai.")
 
     queue = _rows(_data("admin_list_pending_qr_payments", {"page_size": 100}, user))
     payment = next((r for r in queue if r.get("order_number") == order_number), None)
     if not payment:
         return None, f"{order_number} review wali pending payments mein nahi hai."
-    info = f"{order_number}, Rs {payment.get('amount')}, transaction ID: {payment.get('transaction_id') or 'nahi di'}"
-    if payment.get("duplicate_warning"):
-        info += f"\nWARNING: {payment['duplicate_warning']}"
+    amount = f"Rs {payment.get('amount')}"
+    tid = payment.get("transaction_id") or "nahi di"
+    reason = _REASON.search(text)
+    if not approve and not reason:
+        return None, f"Reject ki wajah likhein: '{order_number} payment reject karo wajah: ...'"
+    after = "Approved" if approve else "Rejected"
+    info = _change_table([("Order", order_number, order_number), ("Amount", amount, amount),
+                          ("Transaction ID", tid, tid), ("Payment status", "Review pending", after)])
+    warning = payment.get("duplicate_warning")
+    if warning:
+        if warning is True:
+            warning = "ye payment proof / transaction ID pehle bhi istemal hua ho sakta hai, dhyan se check karein."
+        info += f"\n\n⚠️ WARNING: {warning}"
     if payment.get("screenshot_url"):
-        info += f"\nScreenshot: {payment['screenshot_url']}"
+        info += f"\n\nScreenshot: {payment['screenshot_url']}"
     if approve:
         return _action("admin_approve_qr_payment", {"order_number": order_number},
-                       f"Payment APPROVE hogi: {info}\nPehle screenshot aur bank statement check kar lein.")
-    reason = _REASON.search(text)
-    if not reason:
-        return None, f"Reject ki wajah likhein: '{order_number} payment reject karo wajah: ...'"
+                       f"Payment APPROVE hogi:\n\n{info}\n\nPehle screenshot aur bank statement check kar lein.",
+                       f"{order_number} ki payment ({amount}) kamyabi se approve ho gayi hai.")
     reason = reason.group(1).strip()[:500]
     return _action("admin_reject_qr_payment", {"order_number": order_number, "reason": reason},
-                   f"Payment REJECT hogi: {info}\nWajah (customer ko dikhegi): {reason}\n"
-                   "Teesri rejection par order hamesha ke liye cancel ho jata hai.")
+                   f"Payment REJECT hogi:\n\n{info}\n\nWajah (customer ko dikhegi): {reason}\n"
+                   "Teesri rejection par order hamesha ke liye cancel ho jata hai.",
+                   f"{order_number} ki payment ({amount}) reject ho gayi hai.")
 
 
 def handle(user_message, user, session_key, trusted=True):
@@ -128,16 +150,16 @@ def handle(user_message, user, session_key, trusted=True):
             data = _data(pending["tool"], pending["args"], user)
         except ToolError as exc:
             logger.warning("[multi_agent] admin %s fail: %s", pending["tool"], exc)
-            return f"Ye kaam nahi hua: {public_error(exc)}", None, []
+            return f"❌ Ye kaam nahi hua: {public_error(exc)}", None, []
         logger.warning("[multi_agent] admin confirm: %s by user %s", pending["tool"], user.id)
-        done = pending.get("done") or "Ho gaya."
+        done = pending.get("done") or "✅ Aap ka kaam mukammal ho gaya hai."
         if isinstance(data, dict) and data.get("permanently_cancelled"):
             done += " Ye teesri rejection thi, order cancel ho gaya."
         return done, None, []
     if pending:
         cache.delete(key)
         if _CANCEL.match(text):
-            return "Theek hai, koi badlav nahi hua.", None, []
+            return "❌ Theek hai, ye kaam cancel kar diya gaya hai. Koi badlav nahi hua.", None, []
 
     try:
         planned = _plan(text, user)

@@ -153,8 +153,8 @@ def execute(pending, user, say):
                    "Ye kaam nahi ho saka. Shayad order ki haalat badal gayi hai; My Orders mein check karein.")
     label = pending["label"]
     if pending["tool"] == "cancel_my_order":
-        return say(f"Done. Order {label} is cancelled.", f"Ho gaya. Order {label} cancel ho gaya.")
+        return say(f"✅ Your order {label} has been cancelled.", f"✅ Aap ka order {label} cancel ho gaya hai.")
     if pending["tool"] == "create_order_return":
-        return say(f"Done. Return request for {label} is submitted and waiting for approval.",
-                   f"Ho gaya. {label} ki return request bhej di gayi hai, approval ka intezar hai.")
-    return say("Done. Your complaint is submitted.", "Ho gaya. Aap ki complaint darj ho gayi hai.")
+        return say(f"✅ Your return request for {label} is submitted and waiting for approval.",
+                   f"✅ {label} ki return request bhej di gayi hai, approval ka intezar hai.")
+    return say("✅ Your complaint has been submitted.", "✅ Aap ki complaint darj ho gayi hai.")

@@ -9,9 +9,10 @@ import re
 
 from django.core.cache import cache
 
-from .admin_actions import _CANCEL, _CONFIRM, NEEDS_TOKEN, PENDING_SECONDS, SUGGESTIONS
+from .admin_actions import _CANCEL, _CONFIRM, NEEDS_TOKEN, PENDING_SECONDS, SUGGESTIONS, _change_table
 from .direct_api import call
 from .privacy import public_error
+from .tool_runner import ToolError, run_tool
 
 logger = logging.getLogger("ai.multi_agent")
 
@@ -57,8 +58,8 @@ def _fields(text):
     return out
 
 
-def _do(method, path, preview, body=None, params=None, done="Ho gaya."):
-    return {"method": method, "path": path, "body": body, "params": params, "done": done}, preview
+def _do(method, path, preview, body=None, params=None, done="Aap ka kaam mukammal ho gaya hai."):
+    return {"method": method, "path": path, "body": body, "params": params, "done": f"✅ {done}"}, preview
 
 
 def _say(message):
@@ -80,15 +81,16 @@ def _orders(text, head, user):
                 return _say(f"Refund ki Transaction ID likhein: '{number} refund bhej diya TID: ABC12345'")
             return _do("POST", f"{base}/refund/",
                        f"{number} ka refund SENT mark hoga, TID: {tid.group(1)}. Ye wapas nahi hoga.",
-                       body={"refund_transaction_reference": tid.group(1), "refund_method": "manual"})
+                       body={"refund_transaction_reference": tid.group(1), "refund_method": "manual"},
+                       done=f"{number} ka refund sent mark ho gaya hai.")
         email = _EMAIL.search(text)
         if email and _has(r"\be-?mail\b", head.replace(email.group(0), "")):
             return _do("PATCH", f"{base}/guest-email/",
                        f"{number} ke guest account ki email '{email.group(0)}' hogi aur naye links jayenge.",
-                       body={"email": email.group(0)}, done="Email theek ho gayi, naye links bhej diye.")
+                       body={"email": email.group(0)}, done=f"{number} ki email theek ho gayi hai aur naye links bhej diye gaye hain.")
         if _has(r"\blink\b", head) and _has(r"\b(resend|send|dobara|phir|bhej\w*)\b", head):
             return _do("POST", f"{base}/resend-link/", f"{number} ka order link customer ko dobara bheja jayega.",
-                       done="Link bhej diya.")
+                       done=f"{number} ka order link customer ko bhej diya gaya hai.")
         return None
 
     if _has(r"\b(payment|qr|refund|return)\b", head):
@@ -102,8 +104,17 @@ def _orders(text, head, user):
         if not reason:
             return _say("Cancel ki wajah likhein: '... cancel karo wajah: ...'")
         body["cancellation_reason"] = reason.group(1).strip()[:500]
+    rows = []
+    for number in numbers:
+        try:
+            current = run_tool("get_admin_order_details", {"order_number": number}, user=user).get("data") or {}
+        except ToolError:
+            current = {}
+        rows.append((number, current.get("status") or "-", status))
+    table = _change_table(rows).replace("| Detail |", "| Order |", 1)
     return _do("POST", "admin/orders/bulk-status/",
-               f"{len(numbers)} orders ka status '{status}' hoga:\n" + ", ".join(numbers), body=body)
+               f"{len(numbers)} orders ka status '{status}' hoga:\n\n{table}", body=body,
+               done=f"{len(numbers)} orders ({', '.join(numbers)}) ka status '{status}' ho gaya hai.")
 
 
 def _bulk(text, head, user):
@@ -121,7 +132,8 @@ def _bulk(text, head, user):
         return None
     ids = [int(n) for n in re.findall(r"\d+", found.group(1))]
     return _do("POST", path, f"{noun} {', '.join(map(str, ids))} ka status '{status}' hoga.",
-               body={"ids": ids, "status": status})
+               body={"ids": ids, "status": status},
+               done=f"{noun.title()} {', '.join(map(str, ids))} ka status '{status}' ho gaya hai.")
 
 
 def _approve_filtered(text, head, user):
@@ -140,7 +152,8 @@ def _approve_filtered(text, head, user):
     return _do("POST", "admin/payments/qr/approve-filtered/",
                f"Account {params['account']}, {params['start_date']} se {params['end_date']}: {count} payments, "
                f"total Rs {total} APPROVE hongi.\nPehle account statement se total mila lein.",
-               body={"expected_count": count, "expected_total": str(total)}, params=params)
+               body={"expected_count": count, "expected_total": str(total)}, params=params,
+               done=f"{count} payments (total Rs {total}) approve ho gayi hain.")
 
 
 def _payment_account(text, head, user):
@@ -159,8 +172,10 @@ def _payment_account(text, head, user):
     account = call("GET", path, user) or {}
     info = f"{account.get('method_display', '')} {account.get('title', '')} ({account.get('account_number', '')})"
     if action == "DELETE":
-        return _do("DELETE", path, f"Payment account DELETE hoga: {info}. Ye wapas nahi aayega.")
-    return _do("PATCH", path, f"Payment account {action} hoga: {info}", body={"is_active": action == "chalu"})
+        return _do("DELETE", path, f"Payment account DELETE hoga: {info}. Ye wapas nahi aayega.",
+                   done=f"Payment account {info} delete ho gaya hai.")
+    return _do("PATCH", path, f"Payment account {action} hoga: {info}", body={"is_active": action == "chalu"},
+               done=f"Payment account {info} {action} ho gaya hai.")
 
 
 def _social(text, head, user):
@@ -174,13 +189,16 @@ def _social(text, head, user):
                 return _say(f"Waqt likhein: 'post {number} schedule 2027-01-05 18:00'")
             stamp = f"{when.group(1)}T{when.group(2).zfill(5)}:00"
             return _do("PUT", base + "schedule/", f"Post {number} {when.group(1)} {when.group(2)} par schedule hogi.",
-                       body={"scheduled_at": stamp})
+                       body={"scheduled_at": stamp}, done=f"Post {number} schedule ho gayi hai.")
         if _has(_APPROVE, head):
-            return _do("PUT", base + "approve/", f"Post {number} APPROVE ho kar scheduled ho jayegi.", body={})
+            return _do("PUT", base + "approve/", f"Post {number} APPROVE ho kar scheduled ho jayegi.", body={},
+                       done=f"Post {number} approve ho gayi hai.")
         if _has(_REJECT, head):
-            return _do("PUT", base + "reject/", f"Post {number} REJECT hogi.", body={})
+            return _do("PUT", base + "reject/", f"Post {number} REJECT hogi.", body={},
+                       done=f"Post {number} reject ho gayi hai.")
         if _has(_DELETE, head):
-            return _do("DELETE", base, f"Post {number} DELETE hogi. Ye wapas nahi aayegi.")
+            return _do("DELETE", base, f"Post {number} DELETE hogi. Ye wapas nahi aayegi.",
+                       done=f"Post {number} delete ho gayi hai.")
         return None
 
     platform = re.search(r"\b(instagram|facebook|both)\b", head, re.I)
@@ -193,7 +211,7 @@ def _social(text, head, user):
             "image_url": data["image"]}
     return _do("POST", "social/posts/create/",
                f"Nayi {body['platform']} post banegi:\n{body['caption']}\n{body['hashtags']}", body=body,
-               done="Post ban gayi.")
+               done="Nayi post ban gayi hai.")
 
 
 def _campaign(text, head, user):
@@ -214,7 +232,7 @@ def _campaign(text, head, user):
         shown = f"{value.group(0)}%" if kind == "percent" else f"Rs {value.group(0)}"
         return _do("POST", "products/sales/",
                    f"POORE STORE par campaign '{data['name']}' banegi: {shown} off, "
-                   f"{data['start']} se {data['end']}.", body=body, done="Campaign ban gayi.")
+                   f"{data['start']} se {data['end']}.", body=body, done=f"Campaign '{data['name']}' ban gayi hai.")
 
     number = found.group(1)
     base = f"products/sales/{number}/"
@@ -222,7 +240,8 @@ def _campaign(text, head, user):
     if product:
         if _has(_DELETE, head):
             return _do("DELETE", f"{base}products/{product.group(1)}/",
-                       f"Campaign {number} se product {product.group(1)} nikal jayega.")
+                       f"Campaign {number} se product {product.group(1)} nikal jayega.",
+                       done=f"Product {product.group(1)} campaign {number} se nikal diya gaya hai.")
         if _has(r"\b(add|daal\w*|dal\w*|shamil)\b", head):
             body = {"product_id": int(product.group(1))}
             value = re.search(r"\bdiscount\s*:?\s*(\d+(?:\.\d+)?)", text, re.I)
@@ -230,14 +249,17 @@ def _campaign(text, head, user):
                 body["discount_value"] = value.group(1)
             return _do("POST", base + "products/",
                        f"Campaign {number} mein product {product.group(1)} add hoga"
-                       + (f" (discount {value.group(1)})." if value else "."), body=body)
+                       + (f" (discount {value.group(1)})." if value else "."), body=body,
+                       done=f"Product {product.group(1)} campaign {number} mein add ho gaya hai.")
         return None
     if _has(_DELETE, head):
-        return _do("DELETE", base, f"Campaign {number} DELETE hogi.")
+        return _do("DELETE", base, f"Campaign {number} DELETE hogi.", done=f"Campaign {number} delete ho gayi hai.")
     if _has(_PAUSE, head):
-        return _do("PATCH", base, f"Campaign {number} PAUSE hogi.", body={"is_active": False})
+        return _do("PATCH", base, f"Campaign {number} PAUSE hogi.", body={"is_active": False},
+                   done=f"Campaign {number} pause ho gayi hai.")
     if _has(_RESUME, head):
-        return _do("PATCH", base, f"Campaign {number} dobara chalu hogi.", body={"is_active": True})
+        return _do("PATCH", base, f"Campaign {number} dobara chalu hogi.", body={"is_active": True},
+                   done=f"Campaign {number} dobara chalu ho gayi hai.")
     return None
 
 
@@ -246,9 +268,9 @@ def _onboarding(text, head, user):
         return None
     path = "stores/me/onboarding/dismiss/"
     if _has(r"\b(hide|dismiss|chupa\w*|band)\b", head):
-        return _do("POST", path, "Setup guide card chup jayega.")
+        return _do("POST", path, "Setup guide card chup jayega.", done="Setup guide card chhupa diya gaya hai.")
     if _has(r"\b(unhide|wapas|restore)\b", head):
-        return _do("DELETE", path, "Setup guide card dobara nazar aayega.")
+        return _do("DELETE", path, "Setup guide card dobara nazar aayega.", done="Setup guide card wapas aa gaya hai.")
     return None
 
 
@@ -261,7 +283,7 @@ def _whatsapp(text, head, user):
         return _say("Aise likhein: 'whatsapp bhejo 03001234567: aap ka order tayyar hai'")
     number = "92" + phone.group(1)
     return _do("POST", "whatsapp/send/", f"+{number} ko ye WhatsApp message jayega:\n{message}",
-               body={"phone_number": number, "message": message}, done="Message bhej diya.")
+               body={"phone_number": number, "message": message}, done=f"+{number} ko WhatsApp message bhej diya gaya hai.")
 
 
 # whatsapp sab se pehle: message ke andar likhe lafz doosre plan ko na jagayein
@@ -371,7 +393,7 @@ def _account_draft(text, user, session_key, file_id, trusted):
         if draft.get(source):
             body[target] = draft[source]
     action = {"method": "POST", "path": "admin/payments/accounts/", "body": None, "params": None,
-              "data": body, "file_id": draft["file_id"], "done": "Payment account ban gaya."}
+              "data": body, "file_id": draft["file_id"], "done": "✅ Naya payment account ban gaya hai."}
     cache.delete(key)
     cache.delete(f"multi_agent:admin:{user.id}:{session_key}")
     cache.set(f"multi_agent:direct:{user.id}:{session_key}", action, PENDING_SECONDS)
@@ -403,15 +425,15 @@ def handle(user_message, user, session_key, trusted=True, file_id=None):
                         **extra)
         except Exception as exc:
             logger.warning("[multi_agent] direct action %s fail: %s", pending["path"], exc)
-            return f"Ye kaam nahi hua: {public_error(exc)}", None, []
+            return f"❌ Ye kaam nahi hua: {public_error(exc)}", None, []
         logger.warning("[multi_agent] direct action: %s %s by user %s", pending["method"], pending["path"], user.id)
         failed = _failures(data)
-        done = data.get("message") if failed and isinstance(data, dict) else pending["done"]
+        done = f"⚠️ {data.get('message')}" if failed and isinstance(data, dict) else pending["done"]
         return f"{done}{failed}", None, []
     if pending:
         cache.delete(key)
         if _CANCEL.match(text):
-            return "Theek hai, koi badlav nahi hua.", None, []
+            return "❌ Theek hai, ye kaam cancel kar diya gaya hai. Koi badlav nahi hua.", None, []
 
     drafted = _account_draft(text, user, session_key, file_id, trusted)
     if drafted is not None:

@@ -21,6 +21,7 @@ from django.utils import timezone
 
 from . import base, loop
 from .ai_client import client
+from .admin_actions import _change_table
 from .catalog import _history, _number, _slim, _write_answer
 from .privacy import action_label, done_message, public_error
 from .tool_runner import ToolError, _load, run_tool
@@ -188,24 +189,40 @@ def _numbers_in(data):
 
 
 def _preview(name, args, user):
-    """Admin / customer ko dikhane wala saaf preview. ToolError agar target na mile."""
-    lines = [f"Ye kaam hoga: {action_label(name)}"]
+    """(preview, item ka naam): pehle kya tha aur ab kya hoga. ToolError agar target na mile."""
+    current, item_name, rows = {}, "", []
     for key, tool in _LOOKUPS:
         if key in args and tool:
             data = run_tool(tool, {key: args[key]}, user=user).get("data") or {}
+            current = current or data
             label = data.get("name") or data.get("code") or data.get("title") or ""
-            lines.append(f"- {key.replace('_id', '')}: #{args[key]} {label}".rstrip())
+            item_name = item_name or label
+            shown_as = f"#{args[key]} {label}".rstrip()
+            rows.append((key.replace("_id", "").title(), shown_as, shown_as))
+    if args.get("order_number"):
+        try:
+            current = run_tool("get_admin_order_details", {"order_number": args["order_number"]},
+                               user=user).get("data") or current
+        except ToolError:
+            pass
     shown = {k for k, tool in _LOOKUPS if tool}
     for key, value in args.items():
         if key in shown:
             continue
         items = value.items() if isinstance(value, dict) else [(key, value)]
-        lines += [f"- {k.replace('_', ' ')}: {v}" for k, v in items]
+        for k, v in items:
+            old = current.get(k)
+            if k == "order_number":
+                old = v
+            rows.append((k.replace("_", " ").title(), "-" if old in (None, "") or isinstance(old, (dict, list)) else old, v))
+    lines = [f"Ye kaam hoga: {action_label(name)}"]
+    if rows:
+        lines += ["", _change_table(rows), ""]
     if name.startswith(("delete_", "clear_", "bulk_remove")):
-        lines.append("WARNING: ye hatane wala kaam hai.")
+        lines.append("⚠️ WARNING: ye hatane wala kaam hai.")
     if name == "send_notification":
         lines.append("Dhyan se dekhein ke ye kis ko jayegi.")
-    return "\n".join(lines)
+    return "\n".join(lines).rstrip(), item_name
 
 
 def _ask_model(messages, tools):
@@ -276,14 +293,13 @@ def handle(user_message, user, session_key, role, chat_history=None, limited=Fal
                     if bad or missing:
                         field = (bad or missing[0]).replace("_", " ")
                         return (f"'{field}' saaf nahi hai. Ye apne message mein likh kar dobara bhejein.", [], [])
-                    preview = _preview(name, args, user)
+                    preview, found_name = _preview(name, args, user)
                     prefix = "admin" if role == "admin" else "cart"
-                    target = re.search(r"^- (?:product|category|discount): #\d+ (.+)$", preview, re.M)
-                    item_name = target.group(1) if target else (args.get("data") or {}).get("name")
+                    item_name = found_name or (args.get("data") or {}).get("name")
                     no = "cancel"
                     cache.set(f"multi_agent:{prefix}:{user.id}:{session_key}",
                               {"tool": name, "args": args, "label": action_label(name), "generic": True,
-                               "done": done_message(name, item_name)},
+                               "done": f"✅ {done_message(name, item_name) or action_label(name).capitalize() + ' mukammal ho gaya hai.'}"},
                               PENDING_SECONDS)
                     logger.warning("[multi_agent] extended preview: %s", name)
                     return (f"{preview}\nKarne ke liye 'confirm' likhein, warna '{no}'.", [],

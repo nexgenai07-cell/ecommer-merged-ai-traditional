@@ -40,9 +40,78 @@ def _last_list(chat_history, rows):
     return set(), ""
 
 
+_LOW = re.compile(r"\b(cheap\w*|sast[aie]|lowest|(minimum|kam)\s+(price|qeemat|keemat))\b|\bsab\s*se\s*kam\s+(price|qeemat|keemat)", re.I)
+_HIGH = re.compile(r"\b(mehng\w*|mahang\w*|expensive|costl\w*|highest\s+price\w*)\b|\bsab\s*se\s*zyada\s+(price|qeemat|keemat)", re.I)
+_NOT_PRICE = re.compile(r"\b(orders?|stock|cart|compare|report|delivery|shipping|add|delete|remove|update|change|sell\w*|bik\w*)\b|\d", re.I)
+_EXTREME_FILLER = set("mje mjhe mujhe me sab sb se sy sa cheapest cheap sasta sasti saste lowest highest minimum kam zyada price priced "
+                      "qeemat keemat mehnga mehngi mehnge mahanga expensive costly costliest most least product products item items "
+                      "wala wali wale ka ki ke k konsa konsi kon kaun hai h hain detail details do dein dikhao dikha batao btao "
+                      "the a an is what which of show me give tell with in mein store our".split())
+
+
+def _amount(p):
+    try:
+        return float(p.get("final_price") or p.get("price"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _extreme(text, user, admin, english):
+    """"sab se sasta / mehnga product": sirf wahi product (barabar qeemat wale sab), ya None."""
+    high = bool(_HIGH.search(text))
+    if not (high or _LOW.search(text)) or _NOT_PRICE.search(text):
+        return None
+    try:
+        rows = [p for p in _all_rows("list_products", user) if _amount(p) is not None]
+    except ToolError as exc:
+        logger.warning("[multi_agent] product list fail: %s", exc)
+        return None
+    # "sab se sasta shoes": baqi lafz product / category ke naam mein hone chahiyen
+    words = [w for w in re.findall(r"[a-z]+", text.lower()) if w not in _EXTREME_FILLER]
+
+    def label(p):
+        category = p.get("category")
+        category = category.get("name") if isinstance(category, dict) else p.get("category_name")
+        return f"{p.get('name')} {category or ''}".lower()
+
+    rows = [p for p in rows if all(w in label(p) for w in words)]
+    if not admin:
+        rows = [p for p in rows if in_stock(p) is not False]
+    if not rows:
+        return None
+    target = (max if high else min)(_amount(p) for p in rows)
+    found = [p for p in rows if _amount(p) == target]
+    kind = ("most expensive" if high else "cheapest") if english else ("sab se mehnga" if high else "sab se sasta")
+    head = f"The {kind} product:" if english else f"{kind.capitalize()} product ye hai:"
+    tables, cards = [], []
+    for p in found:
+        category = p.get("category")
+        details = [("Name", p.get("name")), ("Price", f"Rs {p.get('final_price') or p.get('price')}")]
+        if p.get("final_price") and str(p.get("final_price")) != str(p.get("price")):
+            details.append(("Price before sale", f"Rs {p.get('price')}"))
+        name = category.get("name") if isinstance(category, dict) else p.get("category_name")
+        if name:
+            details.append(("Category", name))
+        if admin:
+            stock = next((p[k] for k in ("available_stock", "total_stock", "stock") if p.get(k) is not None), None)
+            details += [(k, v) for k, v in (("Stock", stock), ("SKU", p.get("sku")), ("ID", p.get("id"))) if v is not None]
+        tables.append("| Detail | Value |\n|---|---|\n" + "\n".join(
+            f"| {k} | {str(v).replace('|', '/')} |" for k, v in details))
+        image = p.get("primary_image")
+        if isinstance(image, dict):
+            image = image.get("image_url") or image.get("image") or image.get("url")
+        cards.append({"in_stock": in_stock(p), "product_id": p.get("id"), "name": p.get("name"),
+                      "price": p.get("final_price") or p.get("price"), "image": image,
+                      "category_id": category.get("id") if isinstance(category, dict) else category})
+    return f"{head}\n\n" + "\n\n".join(tables), None if admin else cards, []
+
+
 def handle(text, chat_history, user=None, admin=False, session_key=""):
     """(text, products_metadata, suggestions) ya None."""
     text = text or ""
+    extreme = _extreme(text, user, admin, language.detect(text, session_key) == "english")
+    if extreme is not None:
+        return extreme
     bare = bool(_BARE.match(text))
     wants_next = bare or (bool(_NEXT.search(text)) and re.search(r"product|item|dikha|show|next", text, re.I))
     if _OTHER.search(text) or not (wants_next or _ALL.search(text)):
