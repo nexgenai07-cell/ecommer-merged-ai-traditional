@@ -47,7 +47,7 @@ _NOT_PRICE = re.compile(r"\b(orders?|stock|cart|compare|report|delivery|shipping
 _EXTREME_FILLER = set("mje mjhe mujhe me sab sb se sy sa cheapest cheap sasta sasti saste lowest highest minimum kam zyada price priced "
                       "qeemat keemat mehnga mehngi mehnge mahanga expensive costly costliest most least product products item items "
                       "wala wali wale ka ki ke k konsa konsi kon kaun hai h hain detail details do dein dikhao dikha batao btao "
-                      "the a an is what which of show me give tell with in mein store our".split())
+                      "the a an is what which of show me give tell with in mein store our or aur and b bhi ye".split())
 
 
 def _amount(p):
@@ -59,8 +59,8 @@ def _amount(p):
 
 def _extreme(text, user, admin, english):
     """"sab se sasta / mehnga product": sirf wahi product (barabar qeemat wale sab), ya None."""
-    high = bool(_HIGH.search(text))
-    if not (high or _LOW.search(text)) or _NOT_PRICE.search(text):
+    wanted = [high for high, pattern in ((False, _LOW), (True, _HIGH)) if pattern.search(text)]
+    if not wanted or _NOT_PRICE.search(text):
         return None
     try:
         rows = [p for p in _all_rows("list_products", user) if _amount(p) is not None]
@@ -76,17 +76,25 @@ def _extreme(text, user, admin, english):
         category = category.get("name") if isinstance(category, dict) else p.get("category_name")
         return f"{p.get('name')} {category or ''}".lower()
 
-    rows = [p for p in rows if all(w in label(p) for w in words)]
+    rows = [p for p in rows if all(re.search(rf"\b{w}", label(p)) for w in words)]
     if not admin:
         rows = [p for p in rows if in_stock(p) is not False]
     if not rows:
         return None
-    target = (max if high else min)(_amount(p) for p in rows)
-    found = [p for p in rows if _amount(p) == target]
-    kind = ("most expensive" if high else "cheapest") if english else ("sab se mehnga" if high else "sab se sasta")
-    head = f"The {kind} product:" if english else f"{kind.capitalize()} product ye hai:"
-    tables, cards = [], []
-    for p in found:
+    sections, cards = [], []
+    for high in wanted:
+        target = (max if high else min)(_amount(p) for p in rows)
+        kind = ("most expensive" if high else "cheapest") if english else ("sab se mehnga" if high else "sab se sasta")
+        head = f"The {kind} product:" if english else f"{kind.capitalize()} product ye hai:"
+        tables = []
+        for p in (p for p in rows if _amount(p) == target):
+            _one(p, admin, tables, cards)
+        sections.append(f"{head}\n\n" + "\n\n".join(tables))
+    return "\n\n".join(sections), None if admin else cards, []
+
+
+def _one(p, admin, tables, cards):
+        """Aik product ki table aur card."""
         category = p.get("category")
         details = [("Name", p.get("name")), ("Price", f"Rs {p.get('final_price') or p.get('price')}")]
         if p.get("final_price") and str(p.get("final_price")) != str(p.get("price")):
@@ -105,7 +113,6 @@ def _extreme(text, user, admin, english):
         cards.append({"in_stock": in_stock(p), "product_id": p.get("id"), "name": p.get("name"),
                       "price": p.get("final_price") or p.get("price"), "image": image,
                       "category_id": category.get("id") if isinstance(category, dict) else category})
-    return f"{head}\n\n" + "\n\n".join(tables), None if admin else cards, []
 
 
 def handle(text, chat_history, user=None, admin=False, session_key=""):

@@ -9,6 +9,7 @@ import re
 from django.core.cache import cache
 
 from .admin_actions import _CANCEL, _CONFIRM, PENDING_SECONDS, SUGGESTIONS
+from .full_list import _statuses
 from .privacy import public_error
 
 logger = logging.getLogger("ai.multi_agent")
@@ -18,6 +19,7 @@ _VERB = re.compile(
     r"\b(approve\w*|reject\w*|cancel\w*|ship\w*|deliver(ed)?|delete|remove|hata\w*|update|change|badal\w*|add|create|"
     r"bana\w*|set|pause|resume|activate|deactivate|mark|resolve\w*|close\w*|bhej\w*|send|lagao|lagado|karo|krdo|"
     r"kardo|(kar|kr)\s+(do|dein))\b", re.I)
+_CHANGE = re.compile(r"\b(kar|kr|karo|kro|krdo|kardo|mark|update|change|approve|reject|cancel|ship|deliver)\b", re.I)
 _QUESTION = re.compile(r"\?|\b(kaise|how|kyun|why|kya|dikha\w*|show|list|batao|btao)\b", re.I)
 _SPLIT = re.compile(r"(\s*,\s*(?:(?:aur|or|and)\s+)?|\s+(?:aur|or|and|phir|then)\s+)", re.I)
 _ORDER_NO = re.compile(r"\bORD-\d{4}-\d+\b", re.I)
@@ -189,6 +191,9 @@ def handle(user_message, user, session_key, trusted=True):
             return f"❌ Theek hai, {len(pending)} kaam cancel kar diye gaye hain. Koi badlav nahi hua.", None, []
 
     head = text.split(":", 1)[0]
+    # "cancelled, shipped or delivered orders ki details do": ye dekhna hai, badalna nahi
+    if (_statuses(head) and re.search(r"\borders?\b", head, re.I) and not _CHANGE.search(head)):
+        return None
     if _QUESTION.search(head) or (":" in text and _FREE_TEXT.search(head)):
         return None
     commands, problems, clauses = [], [], _clauses(text)

@@ -33,7 +33,7 @@ _ELSEWHERE = re.compile(r"\b(orders?|discounts?|coupons?|reviews?|complaints?|re
 _CONTEXT = re.compile(r"\b(is|iss|us|ye|yeh|wo|woh)\b|\b(iski|iska|iske|uski|uska|uske)\b|\b(this|its|that)\b", re.I)
 
 _FIELDS = {
-    "name": r"name|naam", "price": r"price|qeemat|keemat",
+    "name": r"name|naam|nam", "price": r"price|qeemat|keemat",
     "purchase_price": r"purchase[\s_]*price|cost[\s_]*price|kharid\s*(?:price|qeemat|keemat)", "stock": r"stock|quantity|qty",
     "description": r"description|desc|tafseel", "category": r"category|categroy", "sku": r"sku",
     "active": r"is[\s_]*active|active|status", "color": r"colou?r|rang", "size": r"size",
@@ -85,6 +85,18 @@ def _from_history(history, rows, match):
     return []
 
 
+_LEAD = re.compile(r"^((ko|bss|bas|sirf|just)\s+|(update|change)\s+((kr|kar)\s*(k|ke)\s+)?|(kr|kar)\s*(k|ke)\s+)+", re.I)
+_TAIL = re.compile(r"\s+((rkh|rakh)\w*(\s+(do|dein|den))?|((update|change|set)\s+)?(kr|kar)\s*(do|dein|k|ke)|krdo|kardo|karo|kro)[\s.!]*$", re.I)
+
+
+def _clean_name(value):
+    """'update kr k Beauty and Care rkh do' -> 'Beauty and Care'"""
+    value = _LEAD.sub("", value.strip())
+    while _TAIL.search(value):
+        value = _TAIL.sub("", value)
+    return value.strip(" ,;|.\"'")
+
+
 def _fields(text, kind):
     """'name: Ali Shoes, price 500' -> {'name': 'Ali Shoes', 'price': '500'}"""
     keys = "|".join(f"(?P<{k}>{_FIELDS[k]})" for k in _ALLOWED[kind])
@@ -96,6 +108,9 @@ def _fields(text, kind):
         value = re.sub(r"\b(kar\s*do|kr\s*do|karo|kro|krdo|kardo|rakh\s*do|hai|h)\s*[.!]*\s*$", "", value.strip(), flags=re.I)
         value = re.sub(r"(\s*[,;|]\s*|\s+(aur|or|and))+$", "", value.strip(), flags=re.I).strip(" ,;|.\"'")
         key = mark.lastgroup
+        value = value.lstrip(" :=-")
+        if key in ("name", "category"):
+            value = _clean_name(value)
         if key in ("price", "purchase_price", "stock"):
             number = re.search(r"\d+(?:\.\d+)?", value.replace(",", ""))
             value = number.group(0) if number else ""
@@ -145,6 +160,11 @@ def _current(item, key):
     return value
 
 
+_NEW_CATEGORY = re.compile(r"\b(new|nay[ia]|naya)\s+categ\w*|\bcategory\s+(b\w*na\w*|create|add)\b|\b(create|add)\s+(a\s+)?(new\s+)?category\b", re.I)
+_DETAIL_WORDS = set("mje mjhe mujhe me ki ka ke k detail details do dein dikhao dikha batao btao show the of me give "
+                    "product products item items or aur and b bhi please plz".split())
+
+
 class _Flow:
     def __init__(self, user, session_key, trusted):
         self.user, self.trusted = user, trusted
@@ -168,6 +188,14 @@ class _Flow:
         results = []
         for tool, args, label, done in ops:
             try:
+                data = args.get("data") or {}
+                if "category_name" in data:      # category isi confirm mein abhi bani hai
+                    found = [c for c in _categories(self.user)
+                             if str(c.get("name", "")).lower() == data["category_name"].lower()]
+                    if len(found) != 1:
+                        raise ToolError("category nahi bani")
+                    data = {k: v for k, v in data.items() if k != "category_name"}
+                    args = {**args, "data": {**data, "category_id": found[0]["id"]}}
                 run_tool(tool, args, user=self.user)
                 results.append((label, f"✅ {done}"))
             except ToolError as exc:
@@ -245,6 +273,104 @@ class _Flow:
         return self.confirm([(f"partial_update_{kind}", args, f"{kind} update: {state['name']}",
                               f"{kind.title()} '{state['name']}' update ho gayi hai.")],
                             f"'{state['name']}' {kind} update hogi:\n\n{_table(['Detail', 'Pehle', 'Ab hoga'], rows)}")
+
+    # ------------------------------------------------------------ aik product ki detail
+    def details(self, head):
+        if not re.search(r"\bdetails?\b", head, re.I) or _ELSEWHERE.search(head):
+            return None
+        items = _mentioned(head, _products(self.user))
+        rest = head
+        for item in items:
+            rest = re.sub(re.escape(str(item["name"])), " ", rest, flags=re.I)
+        # naam ke ilawa sirf aam lafz hon, warna sawal kuch aur hai
+        if not items or set(re.findall(r"[a-z]+", rest.lower())) - _DETAIL_WORDS:
+            return None
+        tables = [_table(["Detail", "Value"], [(_LABELS[k], _current(item, k)) for k in
+                                               ("name", "price", "purchase_price", "stock", "category", "sku", "active")])
+                  for item in items]
+        return "\n\n".join(tables), None, []
+
+    # ------------------------------------------------------------ aik sath kai products / variants
+    def bulk(self, text, history, state=None):
+        state = state or {}
+        in_form = state.get("mode") == "create" and state.get("kind") in ("product", "variant")
+        head = text.split(":", 1)[0]
+        if in_form:
+            kind = state["kind"]
+        elif _QUESTION.search(head) or _DELETE.search(head) or _UPDATE.search(head):
+            return None
+        elif re.search(r"\bvariants?\b", head, re.I):
+            kind = "variant"
+        elif re.search(r"\b(name|naam)\s*[:=]", text, re.I):
+            kind = "product"
+        else:
+            return None
+        key = r"name|naam" if kind == "product" else r"colou?r|rang"
+        starts = [m.start() for m in re.finditer(rf"\b({key})\s*[:=]", text, re.I)]
+        new_category = kind == "product" and bool(_NEW_CATEGORY.search(text))
+        if not starts or (len(starts) < 2 and not new_category):
+            return None
+        blocks = [_fields(text[a:b], kind) for a, b in zip(starts, starts[1:] + [len(text)])]
+        parent = None
+        if kind == "variant":
+            if in_form:
+                parent = {"id": state["id"], "name": state["name"]}
+            else:
+                products = _products(self.user)
+                found = _mentioned(head, products) or _from_history(history, products, _mentioned)
+                if len(found) != 1:
+                    return "Kis product ke variants banane hain? Product ka naam bhi likhein.", None, []
+                parent = found[0]
+        else:
+            said = {b["category"].lower(): b["category"] for b in blocks if "category" in b}
+            if len(said) == 1:      # aik hi category likhi ho to sab par lagti hai
+                for block in blocks:
+                    block["category"] = next(iter(said.values()))
+
+        problems = []
+        for i, block in enumerate(blocks, 1):
+            need = [_LABELS[k] for k in _REQUIRED[kind] if k not in block
+                    and not (kind == "variant" and k in ("color", "size") and ("color" in block or "size" in block))]
+            if need:
+                problems.append(f"{i}. {block.get('name') or block.get('color') or 'item'}: {', '.join(need)}")
+        keep = {"kind": kind, "mode": "create", "fields": {}, "name": parent["name"] if parent else ""}
+        if parent:
+            keep["id"] = parent["id"]
+        if problems:
+            return self.ask(keep, "Ye cheezein kam hain:\n" + "\n".join(problems) + "\n\nSab items dobara poori tarah likhein.")
+
+        ops, rows, made = [], [], set()
+        categories = _categories(self.user) if kind == "product" else []
+        for block in blocks:
+            if kind == "variant":
+                data, problem = _data_for(block, self.user)
+                data["total_stock"] = data.pop("stock")
+                label = " / ".join(block[k] for k in ("color", "size") if k in block)
+                ops.append(("create_product_variant", {"product_id": parent["id"], "data": data},
+                            f"Variant: {label}", f"Variant '{label}' ban gaya hai."))
+                rows.append((f"{parent['name']} ({label})", block["price"], block["purchase_price"], block["stock"], "-"))
+                continue
+            category = block["category"]
+            exists = [c for c in categories if str(c.get("name", "")).lower() == category.lower()]
+            if not exists and new_category:
+                if category.lower() not in made:
+                    made.add(category.lower())
+                    ops.append(("create_category", {"data": {"name": category}}, f"Category: {category}",
+                                f"Category '{category}' ban gayi hai."))
+                data, problem = _data_for({k: v for k, v in block.items() if k != "category"}, self.user)
+                data["category_name"] = category
+                category = f"{category} (nayi)"
+            else:
+                data, problem = _data_for(block, self.user)
+            if problem:
+                return self.ask(keep, f"{problem}\n\nSab items dobara likhein.")
+            if _AUTO_SKU.fullmatch(data.get("sku", "auto")):
+                data["sku"] = _make_sku(block["category"], block["name"])
+            ops.append(("create_product", {"data": data}, f"Product: {block['name']}",
+                        f"Product '{block['name']}' ban gaya hai."))
+            rows.append((block["name"], block["price"], block["purchase_price"], block["stock"], category))
+        table = _table(["Naam", "Price", "Purchase", "Stock", "Category"], rows)
+        return self.confirm(ops, f"Kul {len(ops)} kaam honge:\n\n{table}")
 
     # ------------------------------------------------------------ delete
     def delete(self, text, history):
@@ -351,6 +477,9 @@ class _Flow:
                 and re.search(r"\b(kar|kr|karo|kro|krdo|kardo|mark|update)\b", head, re.I)):
             return self.move_orders(text)
 
+        detail = self.details(head)
+        if detail is not None:
+            return detail
         show = bool(_SHOW.search(head))
         change = bool(_DELETE.search(head) or _UPDATE.search(head) or _CREATE.search(head))
         wanted = re.search(r"\b(approved|rejected)\s+(qr\s+)?payments?\b", head, re.I)
@@ -398,12 +527,15 @@ class _Flow:
         if is_category and not is_product:
             kind, found = "category", cats or (_from_history(history, categories, _named) if _CONTEXT.search(head) else [])
             rows = categories
+        elif cats and updating and not is_product and not items:
+            kind, found, rows = "category", cats, categories
         elif is_product or items:
             kind, rows = "product", products
             found = items or (_from_history(history, products, _mentioned) if _CONTEXT.search(head) else [])
         else:
             return None
         if len(found) != 1:
+            cache.set(self.key, {"pick": kind}, SECONDS)
             names = ", ".join(str(r.get("name")) for r in (found or rows)[:30])
             return f"Kaunsi {kind} update karni hai? Naam likh kar bhejein, jaise '<naam> {kind} update karo'.\n{names}", None, []
         item = found[0]
@@ -428,6 +560,12 @@ def handle(user_message, user, session_key, history=None, trusted=True):
             cache.delete(flow.key)
             if _CANCEL.match(text):
                 return "❌ Theek hai, ye kaam cancel kar diya gaya hai. Koi badlav nahi hua.", None, []
+            if "pick" in state:
+                rows = _categories(user) if state["pick"] == "category" else _products(user)
+                picked = [r for r in rows if str(r.get("name", "")).lower() == text.lower()]
+                if len(picked) == 1:
+                    return flow.form({"kind": state["pick"], "mode": "update", "id": picked[0]["id"],
+                                      "name": picked[0]["name"], "item": picked[0]}, "")
             new_command = bool(re.search(r"\b(dikha\w*|show|list|delete|del|approve)\b|ORD-", text, re.I))
             if "reason_for" in state and not new_command:
                 reason = re.sub(r"^\s*(wajah|reason)\s*:?\s*", "", text, flags=re.I)
@@ -435,6 +573,9 @@ def handle(user_message, user, session_key, history=None, trusted=True):
             if "mode" in state and not new_command:
                 reply = flow.start(text, history) if _CREATE.search(text) and ":" not in text else None
                 return reply or flow.form(state, text)
+        many = flow.bulk(text, history, state)
+        if many is not None:
+            return many
         # alag alag qism ke kai kaam: batch har aik ko alag plan karta hai
         clauses = _clauses(text)
         if len(clauses) > 1 and not all(_DELETE.search(c) for c in clauses):
