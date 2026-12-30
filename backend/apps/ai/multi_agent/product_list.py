@@ -4,6 +4,7 @@
 "next / baqi dikhao" -> isi chat mein jo dikha chuke, un ke ilawa baqi.
 Code se banta hai (bina model).
 """
+import difflib
 import logging
 import re
 
@@ -67,7 +68,8 @@ def _extreme(text, user, admin, english):
         logger.warning("[multi_agent] product list fail: %s", exc)
         return None
     # "sab se sasta shoes": baqi lafz product / category ke naam mein hone chahiyen
-    words = [w for w in re.findall(r"[a-z]+", text.lower()) if w not in _EXTREME_FILLER]
+    words = [w for w in re.findall(r"[a-z]+", text.lower()) if w not in _EXTREME_FILLER
+             and not (len(w) > 4 and difflib.get_close_matches(w, _EXTREME_FILLER, n=1, cutoff=0.85))]
 
     def label(p):
         category = p.get("category")

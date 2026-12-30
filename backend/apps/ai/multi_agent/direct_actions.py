@@ -314,9 +314,12 @@ def _failures(data):
 _ACC_WORD = r"\b(qr|payment|easypaisa|jazz\s*cash|bank)\b.{0,20}\baccounts?\b"
 _ACC_NEW = r"\b(add|create|bana\w*|new|naya|nya|nayi)\b"
 _ACC_FIELD = re.compile(r"^\s*(method|type|name|number|bank|iban|title)\s*[:=]\s*(.+?)\s*$", re.I)
-_ACC_HELP = ("Naye payment account ke liye QR image attach karein aur sath ye likhein:\n"
-             "method: easypaisa | name: Ali Khan | number: 03001234567\n"
-             "(method: easypaisa, jazzcash ya bank. Bank ke liye ye bhi: bank: HBL | iban: PK...)")
+_ACC_HELP = ("Kaunsa account add karna hai: easypaisa, jazzcash ya bank?\n\n"
+             "| Method | Zaroori cheezein |\n|---|---|\n"
+             "| easypaisa | name, number, QR image |\n"
+             "| jazzcash | name, number, QR image |\n"
+             "| bank | name, number, bank, iban, QR image |\n\n"
+             "QR image attach karein aur aise likhein: 'method: easypaisa | name: Ali Khan | number: 03001234567'")
 
 
 def _upload(file_id, user):
@@ -344,7 +347,9 @@ def _account_draft(text, user, session_key, file_id, trusted):
     """Jo maloomat kam ho wo poochta hai. (text, None, suggestions) ya None."""
     key = f"multi_agent:direct_draft:{user.id}:{session_key}"
     draft = cache.get(key)
-    starting = _has(_ACC_WORD, text) and _has(_ACC_NEW, text) and not _has(r"\b(kaise|how|kyun|why)\b", text)
+    starting = ((_has(_ACC_WORD, text) or (_has(r"\baccounts?\b", text)
+                                           and not _has(r"social|insta|facebook|customer|guest", text)))
+                and _has(_ACC_NEW, text) and not _has(r"\b(kaise|how|kyun|why)\b", text))
     fields = {}
     for part in re.split(r"[|\n]", text):
         found = _ACC_FIELD.match(part)
@@ -359,7 +364,7 @@ def _account_draft(text, user, session_key, file_id, trusted):
     if draft is not None and _CANCEL.match(text):
         cache.delete(key)
         return "Theek hai, account nahi banaya.", None, []
-    if not (starting or fields or file_id):   # koi aur baat: adhoora account chhor do
+    if not (starting or fields or file_id or _has(r"\b(easypaisa|jazz\s*cash|bank)\b", text)):   # koi aur baat: adhoora account chhor do
         cache.delete(key)
         return None
     if not trusted:

@@ -6,10 +6,10 @@ jawab aik saath. Aik hi cheez ke kai filters ("shipped aur delivered orders") ya
 import re
 
 MAX_PARTS = 5
-_SPLIT = re.compile(r"(\s*,\s*(?:(?:aur|or|and)\s+)?|\s+(?:aur|or|and|phir|then)\s+|\s*;\s*|\n+)", re.I)
+_SPLIT = re.compile(r"(\s*,\s*(?:(?:aur|or|and)\s+)?|\s+(?:aur|or|and|phir|then)\s+|\s*;\s*|\n+|(?<=dikhao b)\s+|(?<=dikhao)\s+(?!b\b))", re.I)
 _TOPIC = re.compile(
-    r"\b(orders?|products?|categor\w*|discounts?|coupons?|reviews?|complaints?|returns?|customers?|low\s+stock|"
-    r"sales?\s+report|revenue|profit|pending\s+(qr\s+)?payments?|cart|wishlist|deals?|trending|best[\s-]*sell\w*)\b", re.I)
+    r"\b(orders?|produc\w*|categor\w*|discounts?|coupons?|reviews?|complaints?|returns?|customers?|low\s+stock|"
+    r"sales?\s+report|revenue|profit|pending\s+(qr\s+)?payments?|cart|wishlist|deals?|trending|best[\s-]*sell\w*|inventory|stock|payments?|variants?|accounts?)\b", re.I)
 _WRITE = re.compile(
     r"\b(approve|reject|cancel|ship|deliver|delete|remove|hata\w*|update|change|badal\w*|add|create|banao|bana\s*do|"
     r"set|pause|resume|activate|deactivate|mark|resolve|close|bhej\w*|send|lagao|lagado|karo|krdo|kardo|"

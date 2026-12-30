@@ -89,6 +89,15 @@ def _plan_one(command, user, key, trusted):
     from .direct_actions import handle as direct_actions
     from .discount_create import handle as discount_create
     from .extended import handle as extended
+    from .guided import handle as guided
+
+    reply = guided(command, user, key, trusted=trusted)
+    if reply is not None:
+        state = cache.get(f"multi_agent:guided:{user.id}:{key}") or {}
+        cache.delete(f"multi_agent:guided:{user.id}:{key}")
+        if "ops" in state:
+            return "guided", state, "; ".join(op[2] for op in state["ops"])
+        return None, None, reply[0]
 
     handlers = (
         lambda: direct_actions(command, user, key, trusted=trusted),
@@ -125,6 +134,8 @@ def _detail(preview):
             if len(cells) == 3 and cells[2] != "Ab hoga":
                 if cells[0] == "Amount":
                     amount = cells[1]
+                elif cells[0] in ("Category", "Product", "Discount"):
+                    changes.insert(0, f"{cells[0]}: {cells[1]}")
                 elif cells[1] != cells[2]:
                     changes.append(f"{cells[0]}: {cells[1]} → {cells[2]}")
         elif not line.endswith(("hogi:", "hoga:")):
@@ -139,18 +150,21 @@ def _detail(preview):
 def _execute(items, user, session_key, trusted):
     from .admin_actions import handle as admin_actions
     from .direct_actions import handle as direct_actions
+    from .guided import handle as guided
 
     rows, done = [], 0
     for index, item in enumerate(items, 1):
         key = f"{session_key}#batch{index}"
         cache.set(f"multi_agent:{item['slot']}:{user.id}:{key}", item["pending"], PENDING_SECONDS)
-        run = direct_actions if item["slot"] == "direct" else admin_actions
+        run = {"direct": direct_actions, "admin": admin_actions,
+               "guided": lambda text, u, k, trusted: guided(text, u, k, trusted=trusted)}[item["slot"]]
         try:
             reply = run("confirm", user, key, trusted=trusted)
             result = reply[0] if reply else "❌ Ye kaam nahi hua."
         except Exception as exc:
             logger.exception("[multi_agent] batch kaam fail")
             result = f"❌ Ye kaam nahi hua: {public_error(exc)}"
+        result = result.split("\n\n|")[0]      # guided ke kai items ka khulasa
         done += result.startswith("✅")
         rows.append(f"| {index} | {_cell(item['command'])} | {_cell(result)} |")
     head = (f"✅ Saare {done} kaam mukammal ho gaye hain." if done == len(items)
@@ -206,7 +220,7 @@ def handle(user_message, user, session_key, trusted=True):
     # sirf is batch ka "confirm" chale, koi purana pending nahi
     cache.delete_many([f"multi_agent:{n}:{user.id}:{session_key}" for n in ("admin", "direct")])
     cache.set(key, items, PENDING_SECONDS)
-    rows = "\n".join("| " + " | ".join([str(i), _cell(x["command"]), *_detail(x["preview"])]) + " |"
+    rows = "\n".join("| " + " | ".join([str(i), _cell(x["command"]), *((_cell(x["preview"]), "-") if x["slot"] == "guided" else _detail(x["preview"]))]) + " |"
                      for i, x in enumerate(items, 1))
     out = f"Ye {len(items)} kaam honge:\n\n| # | Kaam | Pehle → Ab | Screenshot / Note |\n|---|---|---|---|\n{rows}"
     if skipped:

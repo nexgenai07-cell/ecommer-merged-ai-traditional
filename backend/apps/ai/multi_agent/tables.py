@@ -68,7 +68,7 @@ def tabulate(text):
     out, items, raw = [], [], []
 
     def flush(following=""):
-        if len(items) >= 2:
+        if len(items) >= 2 or (items and _PRODUCT.match(items[0][1])):
             if out and out[-1].strip():
                 out.append("")          # table se pehle khali line zaroori hai
             out.extend(_table(items))
