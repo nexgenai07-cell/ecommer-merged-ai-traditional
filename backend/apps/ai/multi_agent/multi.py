@@ -5,7 +5,7 @@ jawab aik saath. Aik hi cheez ke kai filters ("shipped aur delivered orders") ya
 """
 import re
 
-MAX_PARTS = 5
+MAX_PARTS = 10
 _SPLIT = re.compile(r"(\s*,\s*(?:(?:aur|or|and)\s+)?|\s+(?:aur|or|and|phir|then)\s+|\s*;\s*|\n+|(?<=dikhao b)\s+|(?<=dikhao)\s+(?!b\b))", re.I)
 _TOPIC = re.compile(
     r"\b(orders?|produc\w*|categor\w*|discounts?|coupons?|reviews?|complaints?|returns?|customers?|low\s+stock|"

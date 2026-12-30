@@ -255,6 +255,13 @@ def handle(user_message, user, session_key, role, chat_history=None, limited=Fal
         writes = ADMIN_WRITES if role == "admin" else CUSTOMER_WRITES
         if followup:
             writes = []
+        # sirf "dikhao" wala sawal kabhi kuch na badle
+        if (re.search(r"\b(dikha\w*|show|list|batao|btao|details?)\b", text, re.I)
+                and not re.search(r"\b(add|create|banao|bana\w*|delete|remove|hata\w*|update|change|badal\w*|set|approve|"
+                                  r"reject|cancel|ship|deliver|mark|pause|resume|activate|deactivate|resolve|close|send|"
+                                  r"bhej\w*|lagao|karo|kro|krdo|kardo|(kar|kr)\s+(do|dein)|barha\w*|ghata\w*|increase|"
+                                  r"decrease|restock)\b", text, re.I)):
+            writes = []
         if limited:   # token nahi: sirf purane agent jitne badlav
             from .admin_actions import BASIC_TOOLS
             writes = [name for name in writes if name in BASIC_TOOLS]

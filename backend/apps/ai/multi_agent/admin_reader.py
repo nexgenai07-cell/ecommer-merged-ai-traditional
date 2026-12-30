@@ -12,10 +12,9 @@ import re
 
 from django.utils import timezone
 
-from . import base, language, multi, loop, privacy, registry, typo
+from . import base, language, multi, loop, pages, privacy, registry, typo
 from .ai_client import client
 from .catalog import _chat, _history, _number, _slim, _write_answer
-from .tool_runner import run_tool
 
 logger = logging.getLogger("ai.multi_agent")
 
@@ -140,6 +139,10 @@ def _try_admin(user_message, chat_history=None, user=None, session_key="", verif
             reply = category_products(text_in, user, chat_history)
             if reply is not None:
                 return reply
+            # customers / complaints / returns / discounts ki poori table
+            reply = pages.handle(text_in, user)
+            if reply is not None:
+                return reply
             from .full_list import handle as full_list
             reply = full_list(text_in, chat_history, user)
             if reply is not None:
@@ -192,14 +195,14 @@ def _try_admin(user_message, chat_history=None, user=None, session_key="", verif
                 clean = {"params": clean}
             elif name == "get_best_selling_products" and "limit" in clean:
                 clean["limit"] = int(clean["limit"])
-            data = run_tool(name, clean, user=user).get("data")
+            data = pages.get(name, clean, user)
             allowed.update(_numbers_in(data))
             slim = _slim(data)
             return json.dumps(slim, ensure_ascii=False, default=str)
 
         history = _history(chat_history)
         agent = base.Agent.from_env("admin_read", PROMPT.format(today=timezone.localdate().isoformat()),
-                                    default_steps=3, max_result_chars=40000)
+                                    default_steps=3, max_result_chars=120000)
         result = loop.run_agent(agent, text_in, registry.ADMIN, client=client, tool_runner=runner,
                                 history=history, chat_fn=_chat)
 

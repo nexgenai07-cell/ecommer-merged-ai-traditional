@@ -195,6 +195,10 @@ def handle(text, user, admin=False, session_key=""):
                  else "Ye data abhi load nahi ho saka, dobara koshish karein."), None, [])
 
     title = route.title
+    if isinstance(data, dict) and data.get("next"):      # saare pages
+        from .pages import rest
+
+        data = rest(data, (user,))
     rows, total = _rows(data)
     if rows is None:
         lines = [f"- {pair}" for pair in _pairs(data or {}, route.fields)]
