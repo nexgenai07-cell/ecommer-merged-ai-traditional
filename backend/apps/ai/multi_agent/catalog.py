@@ -166,7 +166,8 @@ def _write_answer(user_message, history, blocks, language_hint, allowed, prompt=
     for model in ANSWER_MODELS:
         try:
             completion = client.with_options(timeout=15).chat.completions.create(
-                model=model, messages=messages, temperature=0.3, max_tokens=3000)
+                model=model, messages=messages, temperature=0.3,
+                max_tokens=8000 if prompt and "markdown table" in prompt else 3000)
             choice = completion.choices[0]
             text = (choice.message.content or "").strip()
             # jagah khatam ho gayi to aadhi line na dikhayein
