@@ -3,7 +3,7 @@
 from django.contrib import admin
 from django.contrib import messages
 from .models import ChatSession, ChatMessage, AuditLog, KnowledgeDocument
-from .faq_indexing import index_document, remove_document_from_index
+# from .faq_indexing import index_document, remove_document_from_index
 
 
 class ChatMessageInline(admin.TabularInline):
