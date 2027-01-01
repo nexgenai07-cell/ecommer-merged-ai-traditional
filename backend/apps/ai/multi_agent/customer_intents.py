@@ -6,6 +6,7 @@ wishlist, orders (saare pages), payments, aur admin wale kaam par saaf jawab.
 Jo maloomat kam ho bot poochta hai. Har badlav ka preview banta hai aur "confirm" par
 cart_actions.handle() chalata hai. handle() None de to purana raasta chalta hai.
 """
+import difflib
 import logging
 import os
 import re
@@ -44,7 +45,7 @@ _ALL_ORDERS = re.compile(r"\borders\b|\b(mer[aei]y?|my|sa+r[aeiy]\w*|sab|all|baq
 _SELF = re.compile(r"\b(khud|yourself|you\s+do)\b|\b(tum|aap)\s+(hi\s+)?(kro|karo|karein|kr\s*do)\b", re.I)
 _PLACE = re.compile(r"\borde(r)?\b.{0,20}\b(kar\w*|kr\w*|place|dena|book)\b|\b(place|want\s+to)\b.{0,10}\border\b|check\s*out", re.I)
 
-_STATUSES = (("out_for_delivery", r"out[\s_-]*for[\s_-]*delivery"), ("pending_payment", r"pending[\s_-]*payment"),
+_STATUSES = (("refund_pending", r"refund[\s_-]*pending"), ("out_for_delivery", r"out[\s_-]*for[\s_-]*delivery"), ("pending_payment", r"pending[\s_-]*payment"),
              ("delivered", r"delivered|deliver\s+ho\w*"), ("shipped", r"shipped"), ("confirmed", r"confirmed"),
              ("cancelled", r"cancell?ed"), ("processing", r"processing"), ("pending_payment", r"pending"))
 _PAY_FILTERS = (("approved", r"approved?|paid|verified", {"paid", "approved"}),
@@ -53,6 +54,25 @@ _PAY_FILTERS = (("approved", r"approved?|paid|verified", {"paid", "approved"}),
 
 
 # ------------------------------------------------------------------ chhote madadgaar
+def _wanted_status(text):
+    """Message me maanga gaya order status, halki spelling ghalti ("dlivered") ke saath bhi."""
+    def find(value):
+        return next((s for s, p in _STATUSES if re.search(rf"\b({p})\b", value, re.I)), "")
+
+    status = find(text)
+    if status:
+        return status
+    known = ["delivered", "shipped", "confirmed", "cancelled", "processing", "pending"]
+    for word in re.findall(r"[a-z]{5,}", text.lower()):
+        # "confirm", "cancel" jaise kaam wale lafz status nahi
+        if word in ("confirm", "cancel", "deliver", "process"):
+            continue
+        close = difflib.get_close_matches(word, known, n=1, cutoff=0.84)
+        if close:
+            return find(close[0])
+    return ""
+
+
 def _table(headers, rows):
     def line(cells):
         return "| " + " | ".join(str(c).replace("|", "/").replace("\n", " ") for c in cells) + " |"
@@ -369,7 +389,7 @@ class _Turn:
                        ("Payment", _nice(order.get("payment_status"))), ("Total", _total(order)),
                        ("Items", _items_text(order)), ("Tracking", order.get("tracking_number") or "-")]
             return self.reply(_table(["Detail", "Value"], details))
-        status = next((s for s, p in _STATUSES if re.search(rf"\b({p})\b", self.text, re.I)), "")
+        status = _wanted_status(self.text)
         rows = _all_orders(self.user)
         if status:
             rows = [o for o in rows if _status(o.get("status")) == status]
@@ -518,6 +538,10 @@ class _Turn:
             return self.wishlist
         if re.search(r"\b(qr|easypaisa|jazz\s*cash|bank)\b", text, re.I):
             return None           # payment accounts: direct_api
+        # aik order ki tracking / payment status: dono aik hi table me
+        if (_ORDER_NO.search(text) and re.search(r"\btrack\w*|\bstatus\b", text, re.I) and not how
+                and not re.search(r"\bcancel(?!led)|\b(pay\s+(kar|kr)|reviews?|coupon)", text, re.I)):
+            return self.orders
         if _PAYMENT.search(text):
             if how or (_DO.search(text) and not show and not re.search(r"\b(my|meri|mere)\s+payments\b", text, re.I)):
                 return self.pay_help
@@ -527,8 +551,7 @@ class _Turn:
         if _PLACE.search(text) and not _ORDER_NO.search(text) and not re.search(r"\borders\b|cancel", text, re.I):
             return self.place_order
         if _ORDERS.search(text) and not re.search(r"cancel\s+(kar|kr)|\bcancel\b.{0,10}\border\b", text, re.I):
-            if _ORDER_NO.search(text) or _ALL_ORDERS.search(text) or any(
-                    re.search(rf"\b({p})\b", text, re.I) for _, p in _STATUSES):
+            if _ORDER_NO.search(text) or _ALL_ORDERS.search(text) or _wanted_status(text):
                 return self.orders
         return None
 
