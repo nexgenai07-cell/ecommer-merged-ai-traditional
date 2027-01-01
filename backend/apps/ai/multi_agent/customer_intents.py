@@ -594,6 +594,17 @@ def handle(message, user, session_key):
             cache.set(turn.key, state, SECONDS)
         if action is None:
             return None
+        # "wishlist empty / remove kar do" dikhane ki nahi, hatane ki baat hai (chat_cart)
+        if action == turn.wishlist:
+            from .chat_cart import _ASKING, _EMPTY, _WISH_REMOVE
+            if _WISH_REMOVE.search(text) or (_EMPTY.search(text) and not _ASKING.search(text)):
+                return None
+        # "isy remove kr do" ke liye yaad rakho ke abhi wishlist dikhayi thi
+        topic = f"multi_agent:chatcart:{getattr(user, 'id', None)}:{session_key}:topic"
+        if action == turn.wishlist:
+            cache.set(topic, True, 5 * 60)
+        else:
+            cache.delete(topic)
         # koi aur kaam shuru: purana preview "confirm" se na chale
         if turn.logged_in:
             cache.delete(cart_actions._key(user, session_key))

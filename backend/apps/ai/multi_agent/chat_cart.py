@@ -101,7 +101,7 @@ _NOT_SEE = re.compile(r"\b(add|daal\w*|dalo|remove|hata\w*|nikal\w*|delete|clear
                       r"check\s*out|order)\b", re.I)
 _WISH = re.compile(r"\bwish\s*list\b", re.I)
 _WISH_ADD = re.compile(r"\b(add|daal\w*|dalo|dal|save)\b", re.I)
-_WISH_WORDS = _FILLER | set("wishlist wish list save kuch some new nayi naye mai mei".split())
+_WISH_WORDS = _FILLER | set("wishlist wish list save kuch some ok okay acha achha ab new nayi naye mai mei".split())
 
 
 def _show_cart(user, say):
@@ -164,32 +164,137 @@ def _add_wish(product_id, user):
 
 
 _WISH_REMOVE = re.compile(r"\b(remove|delete|hata\w*|nikal\w*)\b", re.I)
-_REMOVE_WORDS = _WISH_WORDS | set("remove delete hata hatao hatado hataen hatayen nikal nikalo nikaal nikaalo from".split())
+_REMOVE_WORDS = _WISH_WORDS | set("remove delete empty clear khali saaf saf hata hatao hatado hataen hatayen nikal nikalo nikaal nikaalo from".split())
 
 
-def _guest_remove(text, state, key, say):
-    """Guest ki wishlist se aik item hatao. None = ye remove ki baat nahi."""
-    asked = bool(_WISH.search(text) and _WISH_REMOVE.search(text))
+_IT = re.compile(r"\b(isy|isay|ise|isko|iski|usy|usko|use|ye|yeh|this|it)\b", re.I)
+_EMPTY = re.compile(r"\b(empty|clear|khali|saaf|saf)\b", re.I)
+_ALL = re.compile(r"\b(all|sab|sa+r[aeiy]\w*|tamam|everything)\b", re.I)
+_ASKING = re.compile(r"\?|\b(kya|kaise|kese|how|what)\b|\bhai\b", re.I)
+TOPIC_SECONDS = 5 * 60   # abhi wishlist dekhi thi: "isy remove kr do" usi ki baat hai
+
+
+def _wish_items(user):
+    if user is None or not user.is_authenticated:
+        items = guest_wishlist()
+    else:
+        items = run_tool("get_wishlist", {}, user=user).get("data")
+        for _ in range(3):
+            if isinstance(items, dict):
+                items = items.get("data", items.get("items", items.get("results", items.get("wishlist"))))
+        if not isinstance(items, list):
+            raise ToolError("wishlist response samajh nahi aaya")
+    return [i for i in items if isinstance(i, dict) and i.get("id")]
+
+
+def _delete_wish(item_id, user):
+    if user is not None and user.is_authenticated:
+        run_tool("remove_from_wishlist", {"item_id": item_id}, user=user)
+    else:
+        _guest_api("DELETE", f"wishlist/remove/{int(item_id)}/")
+
+
+def _wish_remove(text, state, key, user, say):
+    """Wishlist se aik ya sab items hatao. None = ye remove ki baat nahi."""
+    about = bool(_WISH.search(text))
+    recent = cache.get(f"{key}:topic") is True and not _CART.search(text)
+    verb = bool(_WISH_REMOVE.search(text))
+    empty = bool(_EMPTY.search(text)) and not _ASKING.search(text)
+    asked = (about and (verb or empty)) or (recent and verb and bool(_IT.search(text) or _ALL.search(text))) \
+        or (recent and empty)
     picking = state.get("wishlist_remove")
     if not asked and not picking:
         return None
-    if not guest_cart_key.get():
+    if (user is None or not user.is_authenticated) and not guest_cart_key.get():
         return say("Please refresh the page and try again.", "Page refresh karke dobara koshish karein."), [], []
+
+    def name_of(item):
+        return str((item.get("product") or {}).get("name") or item.get("product_name") or item.get("name"))
+
     try:
-        items = [i for i in guest_wishlist() if isinstance(i, dict) and i.get("id")]
-
-        def name_of(item):
-            return str((item.get("product") or {}).get("name") or item.get("product_name") or item.get("name"))
-
-        if asked:
-            if not items:
-                return say("Your wishlist is empty.", "Aap ki wishlist khali hai."), [], []
-            said = " ".join(w for w in re.findall(r"[\w'-]+", text) if w.lower() not in _REMOVE_WORDS)
-            if re.search(r"\b(all|sab|sa+r[aeiy]\w*|clear)\b", said, re.I):
-                return say("To remove everything, use 'Clear Wishlist' on the Wishlist page.",
-                           "Sab hatane ke liye Wishlist page par 'Clear Wishlist' dabayein."), [], []
+        items = _wish_items(user)
+        everything = asked and (empty or bool(_ALL.search(text)))
+        if asked and not items:
+            return say("Your wishlist is empty.", "Aap ki wishlist khali hai."), [], []
+        if everything:
+            targets = items
         else:
             said = text.strip()
+            if asked:
+                said = " ".join(w for w in re.findall(r"[\w'-]+", text)
+                                if w.lower() not in _REMOVE_WORDS and not _IT.fullmatch(w))
+            if said.isdigit():
+                ids = picking[int(said) - 1:int(said)] if picking and int(said) > 0 else []
+                found = [i for i in items if i["id"] in ids]
+            elif said:
+                exact = [i for i in items if _words(name_of(i)) == _words(said)]
+                found = exact or [i for i in items if _matches(said, name_of(i))]
+            else:
+                found = list(items) if len(items) == 1 else []
+            if len(found) != 1:
+                if not asked and not found:
+                    return None   # koi aur baat shuru ho gayi
+                choices = found or items
+                cache.set(key, {"wishlist_remove": [i["id"] for i in choices]}, SECONDS)
+                names = [name_of(i) for i in choices]
+                listed = "\n".join(f"{n}. {name}" for n, name in enumerate(names, 1))
+                return (say(f"Which one should I remove? Write its name or number:\n{listed}",
+                            f"Kaunsa hatana hai? Naam ya number likhein:\n{listed}"), [], names[:5])
+            targets = found
+        for item in targets:
+            _delete_wish(item["id"], user)
+        left = {i["id"] for i in _wish_items(user)}
+        if any(i["id"] in left for i in targets):
+            raise ToolError("item abhi bhi wishlist me hai")
+    except ToolError as exc:
+        logger.warning("[multi_agent] wishlist remove fail: %s", exc)
+        return say("I could not remove it. Please check the Wishlist page.",
+                   "Hata nahi saka. Wishlist page check kar lein."), [], []
+    if everything:
+        return say("Your wishlist is now empty.", "Aap ki wishlist khali kar di gayi hai."), [], []
+    name = name_of(targets[0])
+    return say(f"{name} has been removed from your wishlist.", f"{name} wishlist se hata diya gaya hai."), [], []
+
+
+_ADD_VERB = re.compile(r"\b(add|daal\w*|dalo|dal)\b", re.I)
+_GENERIC = re.compile(r"\b(items?|products?|cart)\b", re.I)
+_CHAT_WORDS = {"ok", "okay", "acha", "achha", "ab", "kuch", "mujhe", "some", "aur", "or", "mai", "mei"}
+
+
+def _cart_remove(text, state, key, user, say):
+    """Cart se aik ya sab items hatao. None = ye remove ki baat nahi."""
+    about = bool(_CART.search(text))
+    recent = cache.get(f"{key}:topic") == "cart"
+    verb = bool(_WISH_REMOVE.search(text))
+    empty = bool(_EMPTY.search(text)) and not _ASKING.search(text)
+    asked = not re.search(r"\b(coupon|order|quantity)\b", text, re.I) and (
+        (about and (verb or empty)) or (recent and verb and bool(_IT.search(text) or _ALL.search(text)))
+        or (recent and empty))
+    picking = state.get("cart_remove")
+    if not asked and not picking:
+        return None
+    logged_in = user is not None and user.is_authenticated
+    extra = {} if logged_in else {"session_key": guest_cart_key.get()}
+    if not logged_in and not extra["session_key"]:
+        return say("Please refresh the page and try again.", "Page refresh karke dobara koshish karein."), [], []
+
+    def name_of(item):
+        name = (item.get("product") or {}).get("name", "")
+        variant = (item.get("variant") or {}).get("label")
+        return f"{name} ({variant})" if variant else name
+
+    try:
+        items = (run_tool("get_cart", dict(extra), user=user).get("data") or {}).get("items") or []
+        everything = asked and (empty or bool(_ALL.search(text)))
+        if asked and not items:
+            return say("Your cart is empty.", "Aap ki cart khali hai."), [], []
+        if everything:
+            run_tool("clear_cart", dict(extra), user=user)
+            return say("Your cart is now empty.", "Aap ki cart khali kar di gayi hai."), [], []
+        said = text.strip()
+        if asked:
+            said = " ".join(w for w in re.findall(r"[\w'-]+", text)
+                            if w.lower() not in _REMOVE_WORDS | _CHAT_WORDS | {"cart"} and not _IT.fullmatch(w))
         if said.isdigit():
             ids = picking[int(said) - 1:int(said)] if picking and int(said) > 0 else []
             found = [i for i in items if i["id"] in ids]
@@ -197,35 +302,53 @@ def _guest_remove(text, state, key, say):
             exact = [i for i in items if _words(name_of(i)) == _words(said)]
             found = exact or [i for i in items if _matches(said, name_of(i))]
         else:
-            found = items if len(items) == 1 else []
+            found = list(items) if len(items) == 1 else []
         if len(found) != 1:
             if not asked and not found:
-                return None   # koi aur baat shuru ho gayi
+                return None
             choices = found or items
-            cache.set(key, {"wishlist_remove": [i["id"] for i in choices]}, SECONDS)
+            cache.set(key, {"cart_remove": [i["id"] for i in choices]}, SECONDS)
             names = [name_of(i) for i in choices]
             listed = "\n".join(f"{n}. {name}" for n, name in enumerate(names, 1))
             return (say(f"Which one should I remove? Write its name or number:\n{listed}",
                         f"Kaunsa hatana hai? Naam ya number likhein:\n{listed}"), [], names[:5])
-        target = found[0]
-        _guest_api("DELETE", f"wishlist/remove/{int(target['id'])}/")
-        if any(isinstance(i, dict) and i.get("id") == target["id"] for i in guest_wishlist()):
-            raise ToolError("item abhi bhi wishlist me hai")
+        run_tool("remove_cart_item", {"item_id": found[0]["id"], **extra}, user=user)
     except ToolError as exc:
-        logger.warning("[multi_agent] guest wishlist remove fail: %s", exc)
-        return say("I could not remove it. Please use the Wishlist page.",
-                   "Hata nahi saka. Wishlist page se hata lein."), [], []
-    name = name_of(target)
-    return say(f"{name} has been removed from your wishlist.", f"{name} wishlist se hata diya gaya hai."), [], []
+        logger.warning("[multi_agent] cart remove fail: %s", exc)
+        return say("I could not remove it. Please use the cart icon.", "Hata nahi saka. Cart icon se hata lein."), [], []
+    name = name_of(found[0])
+    return say(f"{name} has been removed from your cart.", f"{name} cart se hata diya gaya hai."), [], []
+
+
+def _ask_what_to_add(text, key, say):
+    """"cart mein items add karo" (naam ke baghair): products dikha kar poochho. None = naam diya hai."""
+    if not (_ADD_VERB.search(text) and _GENERIC.search(text)):
+        return None
+    if any(w.lower() not in _FILLER | _CHAT_WORDS | {"cart"} for w in re.findall(r"[\w'-]+", text)):
+        return None
+    try:
+        data = run_tool("list_products", {"page": 1, "page_size": 10}).get("data")
+    except ToolError as exc:
+        logger.warning("[multi_agent] list_products fail: %s", exc)
+        return None
+    if isinstance(data, dict) and "status_code" in data:
+        data = data.get("data")
+    rows = data.get("results", []) if isinstance(data, dict) else (data or [])
+    names = [str(r.get("name")) for r in rows[:10]]
+    if not names:
+        return None
+    cache.set(key, {"pick": names}, SECONDS)
+    listed = "\n".join(f"{n}. {name}" for n, name in enumerate(names, 1))
+    return (say(f"Which product should I add? Write its name or number:\n{listed}",
+                f"Kaunsa product cart mein add karun? Naam ya number likhein:\n{listed}"), [], names[:5])
 
 
 def _wishlist(text, state, key, user, say):
     """Naam ke baghair "wishlist mein add karo": products dikhao, phir chuna hua add karo."""
     logged_in = user is not None and user.is_authenticated
-    if not logged_in:
-        removed = _guest_remove(text, state, key, say)
-        if removed is not None:
-            return removed
+    removed = _wish_remove(text, state, key, user, say)
+    if removed is not None:
+        return removed
     picking = state.get("wishlist")
     asked = bool(_WISH.search(text) and _WISH_ADD.search(text))
     if not asked and not picking:
@@ -318,9 +441,32 @@ def handle(message, user, session_key, english=False):
     state = cache.get(key) or {}
     if state:
         cache.delete(key)
+    text = re.sub(r"\b(cart|wishlist)(mein|mei|main|me|se)\b", r"\1 \2", text, flags=re.I)
+    picked = state.get("pick")
+    if picked:
+        answer = text.lower()
+        name = (picked[int(answer) - 1] if answer.isdigit() and 0 < int(answer) <= len(picked)
+                else next((n for n in picked if n.lower() == answer), None))
+        if name:
+            text, state = f"{name} cart mein add kro", {}
+    # abhi wishlist dekhi thi aur sirf "items add kro" kaha: wishlist hi murad hai
+    if (cache.get(f"{key}:topic") is True and _ADD_VERB.search(text) and _GENERIC.search(text)
+            and not _CART.search(text) and not _WISH.search(text)
+            and all(w.lower() in _FILLER | _CHAT_WORDS for w in re.findall(r"[\w'-]+", text))):
+        text = "wishlist mein items add kro"
     wished = _wishlist(text, state, key, user, say)
     if wished is not None:
+        cache.set(f"{key}:topic", True, TOPIC_SECONDS)
         return wished
+    removed = _cart_remove(text, state, key, user, say)
+    if removed is not None:
+        cache.set(f"{key}:topic", "cart", TOPIC_SECONDS)
+        return removed
+    if _CART.search(text):
+        cache.set(f"{key}:topic", "cart", TOPIC_SECONDS)
+    asked_what = _ask_what_to_add(text, key, say)
+    if asked_what is not None:
+        return asked_what
     if _CART.search(text) and _SEE.search(text) and not _NOT_SEE.search(text):
         return _show_cart(user, say)
     intent = bool(_CART_ADD.search(text) or _BUY.search(text)) and not _NOT_HERE.search(text)
