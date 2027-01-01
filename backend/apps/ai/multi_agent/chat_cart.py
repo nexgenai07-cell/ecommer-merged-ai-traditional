@@ -16,6 +16,7 @@ from .tool_runner import ToolError, run_tool
 logger = logging.getLogger("ai.multi_agent")
 
 SECONDS = 5 * 60
+LAST_SECONDS = 30 * 60   # aakhri add hui item itni der yaad rehti hai
 # guest ki website wali cart ID (X-Cart-Session); consumers.py har turn par set karta hai
 guest_cart_key = ContextVar("guest_cart_key", default="")
 _CART_ADD = re.compile(r"\b(add|daal\w*|dalo|dal\s*(do|dein|den))\b.*\bcart\b|\bcart\b.*\b(add|daal\w*|dalo|dal\s*(do|dein|den))\b", re.I)
@@ -28,6 +29,65 @@ _FILLER = set("add to my the a an in into of cart mein me main mai karo kar kr k
               "product products this that it ko ye yeh wo woh se quantity pcs pieces units "
               "acha achha accha ok okay thk theek mei meri mera mere apni krne karne kro dalo dalein kardein "
               "aik ek bhi b phr phir ab zra zara order".split())
+
+_QUANTITY_WORD = re.compile(r"\bquant\w*|\bqty\b", re.I)
+_QUESTION = re.compile(r"\b(kitn\w*|how\s+many|kya|what)\b|\?", re.I)
+_SKIP_NAME = _FILLER | set("set change update badal badlo bana do dein qty ki ka ke isko iski iska is us uski uska "
+                          "usko kardein karein krdein make to of the please".split())
+
+
+def _change_quantity(text, state, key, user, session_key, say):
+    """"iski quantity 3 kr do": pichli add hui (ya naam wali) cart item ki quantity badlo."""
+    last_key = f"{key}:last"
+    asked = state.get("set_quantity")
+    number = re.search(r"(?<![\w-])(\d{1,2})(?![\w-])", text)
+    if _QUANTITY_WORD.search(text) and number and not _QUESTION.search(text):
+        quantity = int(number.group(1))
+    elif asked:
+        quantity = asked
+    else:
+        return None
+    if not quantity:
+        return None
+
+    logged_in = user is not None and user.is_authenticated
+    extra = {} if logged_in else {"session_key": guest_cart_key.get()}
+    by_hand = say("Please change the quantity from the cart icon at the top.",
+                  "Quantity upar cart icon se badal lein."), [], []
+    if not logged_in and not extra["session_key"]:
+        return by_hand
+    try:
+        data = run_tool("get_cart", dict(extra), user=user).get("data") or {}
+        items = data.get("items") or []
+        if not items:
+            return by_hand
+
+        def label(item):
+            name = (item.get("product") or {}).get("name", "")
+            variant = (item.get("variant") or {}).get("label")
+            return f"{name} ({variant})" if variant else name
+
+        said = " ".join(w for w in re.findall(r"[a-z][\w'-]*", text.lower())
+                        if w not in _SKIP_NAME and not _QUANTITY_WORD.match(w))
+        wanted = said or (cache.get(last_key) or "")
+        found = [i for i in items if label(i) == wanted]
+        found = found or [i for i in items if wanted and _matches(wanted, label(i))]
+        if not found and not said and len(items) == 1:
+            found = items
+        if len(found) != 1:
+            cache.set(key, {"set_quantity": quantity}, SECONDS)
+            names = [label(i) for i in (found or items)]
+            listed = "\n".join(f"- {n}" for n in names)
+            return say(f"Which item?\n{listed}", f"Kis item ki?\n{listed}"), [], names[:5]
+        name = label(found[0])
+        run_tool("update_cart_item", {"item_id": found[0]["id"], "quantity": quantity, **extra}, user=user)
+    except ToolError as exc:
+        logger.warning("[multi_agent] quantity change fail: %s", exc)
+        return by_hand
+    cache.set(last_key, name, LAST_SECONDS)
+    summary = try_checkout("checkout", user=user, session_key=session_key)
+    done = say(f"{name}: quantity is now {quantity}.", f"{name} ki quantity {quantity} ho gayi hai.")
+    return (f"{done}\n\n{summary[0]}" if summary else done), [], []
 
 
 def _rows(query):
@@ -85,6 +145,7 @@ def handle(message, user, session_key, english=False):
             logger.warning("[multi_agent] add_to_cart fail: %s", exc)
             return say(f"I could not add {name}. It may be out of stock.",
                        f"{name} add nahi ho saka. Shayad stock khatam hai."), [], []
+        cache.set(f"{key}:last", name, LAST_SECONDS)
         done = say(f"Added to your cart: {name}, quantity {quantity}.",
                    f"Cart mein add ho gaya: {name}, quantity {quantity}.")
         summary = try_checkout("checkout", user=user, session_key=session_key)
@@ -96,6 +157,11 @@ def handle(message, user, session_key, english=False):
         listed = "\n".join(f"{n}. {label}" for n, label in enumerate(labels, 1))
         return say(f"Which option of {name} do you want?\n{listed}",
                    f"{name} ka kaunsa option chahiye?\n{listed}"), cards, labels
+
+    if not intent:
+        changed = _change_quantity(text, state, key, user, session_key, say)
+        if changed is not None:
+            return changed
 
     # pichle sawal "kaunsa option?" ka jawab
     if state.get("variants") and not intent:

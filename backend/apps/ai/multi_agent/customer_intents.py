@@ -559,6 +559,12 @@ def handle(message, user, session_key):
             reply = turn.follow(state)
             if reply is not None:
                 return reply
+        # sirf order number bheja: us order ki tafseel
+        if action is None and _ORDER_NO.fullmatch(text.strip(" #.!?")):
+            action = turn.orders
+        # beech me sirf list dekhi (orders / payments): "kaunsa order return karna hai?" yaad rahe
+        if state and state["flow"] == "return_pick" and action in (turn.orders, turn.payments):
+            cache.set(turn.key, state, SECONDS)
         if action is None:
             return None
         # koi aur kaam shuru: purana preview "confirm" se na chale
