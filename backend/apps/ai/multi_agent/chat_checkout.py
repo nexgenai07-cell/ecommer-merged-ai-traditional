@@ -18,6 +18,8 @@ from django.conf import settings
 from django.core.cache import cache
 from rest_framework_simplejwt.tokens import AccessToken
 
+from apps.orders.locations import canonical_province, check_city_province, provinces_for_city
+
 from . import live
 from .chat_cart import guest_cart_key
 from .checkout import checkout_url
@@ -36,18 +38,110 @@ _STOP = re.compile(r"^\s*(cancel|stop|rehne\s*do|chor\s*do)\W*$", re.I)
 _LEAVE = re.compile(r"\b(dikh\w*|show|cart|wishlist|track|deals?|trending|help)\b|\?\s*$", re.I)
 _YES = re.compile(r"^\s*(haan|han|hn|ji|yes|ok(ay)?|confirm)(\s+(kar|kr)\s*(do|o))?\W*$", re.I)
 
-ASK = {
-    "name": ("What is your full name?", "Apna poora naam likhein."),
-    "email": ("What is your email? The order details will be sent there.",
-              "Apni email likhein, order ki details wahan jayengi."),
-    "phone": ("Your phone number (03XXXXXXXXX)?", "Phone number likhein (03XXXXXXXXX)."),
-    "shipping_address": ("Your full delivery address?", "Poora delivery address likhein."),
-    "city": ("Which city?", "City ka naam likhein."),
-    "province": ("Which province?", "Province likhein (Punjab, Sindh, KPK, Balochistan...)."),
-    "shipping_method": ("Delivery: standard (Rs 299) or express (Rs 999)?",
-                        "Delivery kaunsi: standard (Rs 299) ya express (Rs 999)?"),
+LABELS = {
+    "name": ("Full name", "Poora naam"), "email": ("Email", "Email"),
+    "phone": ("Phone (03XXXXXXXXX)", "Phone (03XXXXXXXXX)"),
+    "shipping_address": ("Full address", "Poora address"), "city": ("City", "City"),
+    "province": ("Province", "Province"),
+    "shipping_method": ("Delivery: standard (Rs 299) or express (Rs 999)",
+                        "Delivery: standard (Rs 299) ya express (Rs 999)"),
 }
 FIELDS = ("shipping_address", "city", "province")
+_EMAIL = re.compile(r"[^@\s,;:=]+@[^@\s,;]+\.[A-Za-z]{2,}")
+_PHONE = re.compile(r"(?<!\d)(?:\+92|0)[\s-]?3\d{2}[\s-]?\d{7}(?!\d)")
+_DELIVERY = re.compile(r"\b(standard|express)\b(\s+delivery)?", re.I)
+_LABEL = re.compile(r"(?<![\w])(full\s*name|name|naam|e-?mail|phone(?:\s*(?:number|no))?|mobile|number|"
+                    r"(?:full\s+|delivery\s+|shipping\s+)?address|city|province|delivery)\s*[:=]", re.I)
+
+
+def _field(label):
+    label = label.lower()
+    for word, field in (("mail", "email"), ("address", "shipping_address"), ("na", "name"), ("city", "city"),
+                        ("province", "province"), ("delivery", "shipping_method")):
+        if word in label:
+            return field
+    return "phone"
+
+
+def _parse(text, data, missing):
+    """Aik message se jitni details mil sakti hain. Label wali pehle, baqi andaze se."""
+    found = {}
+    marks = list(_LABEL.finditer(text))
+    rest = text[:marks[0].start()] if marks else text
+    for i, mark in enumerate(marks):
+        value = text[mark.end():marks[i + 1].start() if i + 1 < len(marks) else len(text)]
+        field = _field(mark.group(1))
+        if field != "shipping_address":
+            value, _, more = value.strip().replace("\n", ",").partition(",")
+            rest += "\n" + more
+        found[field] = value.strip(" ,;\n")
+
+    for field, pattern in (("email", _EMAIL), ("phone", _PHONE), ("shipping_method", _DELIVERY)):
+        match = pattern.search(rest)
+        if match:
+            found.setdefault(field, match.group(0))
+            rest = rest[:match.start()] + "," + rest[match.end():]
+
+    others = []
+    for chunk in (c.strip(" .-") for c in re.split(r"[\n,;]", rest)):
+        if not chunk:
+            continue
+        if "city" not in found and provinces_for_city(chunk) and not any(ch.isdigit() for ch in chunk):
+            found["city"] = chunk
+        elif "province" not in found and canonical_province(chunk):
+            found["province"] = chunk
+        else:
+            others.append(chunk)
+    # naam: sirf jab maanga gaya ho aur chunk sirf alfaz ka ho
+    if "name" in missing and "name" not in found:
+        for chunk in others:
+            if re.fullmatch(r"[^\W\d_]+(?:[ .'-]+[^\W\d_]+){0,3}", chunk) and len(chunk) >= 2:
+                found["name"] = chunk
+                others.remove(chunk)
+                break
+    if "shipping_address" in missing and "shipping_address" not in found:
+        address = ", ".join(others)
+        if len(address) >= 8:
+            found["shipping_address"] = address
+            others = []
+    if ("city" in missing and "shipping_address" not in missing and "city" not in found
+            and len(others) == 1 and not any(ch.isdigit() for ch in others[0])):
+        found["city"] = others[0]
+    return {k: v for k, v in found.items() if v}
+
+
+def _merge(data, found):
+    """found ko check karke data me daalo. Ghalat values ke paighaam wapas."""
+    problems = []
+    for field, value in found.items():
+        if field == "email":
+            value = value.lower() if _EMAIL.fullmatch(value) else ""
+        elif field == "phone":
+            value = re.sub(r"[\s-]", "", value)
+            value = value if re.fullmatch(r"(\+92|0)3\d{9}", value) else ""
+        elif field == "shipping_method":
+            match = _DELIVERY.search(value)
+            value = match.group(1).lower() if match else ""
+        elif field == "shipping_address":
+            value = value if len(value) >= 8 else ""
+        elif field == "province":
+            value = canonical_province(value) or ""
+        if value:
+            data[field] = value
+        else:
+            data.pop(field, None)
+            problems.append(LABELS[field][1].split(" (")[0].split(":")[0] + " sahi nahi lag raha.")
+    city = data.get("city")
+    if city:
+        allowed = provinces_for_city(city)
+        if not data.get("province") and allowed and len(allowed) == 1:
+            data["province"] = next(iter(allowed))
+        elif data.get("province"):
+            _, error = check_city_province(city, data["province"])
+            if error:
+                data.pop("province")
+                problems.append(error)
+    return problems
 
 
 def _key(user, session_key):
@@ -108,21 +202,28 @@ def handle(message, user, session_key, image=None, english=False):
     key = _key(user, session_key)
     state = cache.get(key)
 
-    def save(step, chips=None, note=""):
-        state["step"] = step
-        cache.set(key, state, SECONDS)
-        question = say(*ASK[step])
-        return reply(f"{note}\n{question}" if note else question, chips or ["cancel"])
-
-    def next_step(note=""):
+    def missing_fields():
         data = state["data"]
         needed = [] if data.get("address_id") else ["phone", *FIELDS]
         if not _logged_in(user):
             needed = ["name", "email", *needed]
-        for field in [*needed, "shipping_method"]:
-            if not data.get(field):
-                return save(field, ["standard", "express", "cancel"] if field == "shipping_method" else None, note)
-        return preview(note)
+        return [f for f in [*needed, "shipping_method"] if not data.get(f)]
+
+    def ask(note=""):
+        state["step"] = "details"
+        cache.set(key, state, SECONDS)
+        missing = missing_fields()
+        listed = "\n".join(f"- {say(*LABELS[f])}" for f in missing)
+        intro = say("Please send these details together in one message:", "Ye details aik hi message mein bhej dein:")
+        example = ""
+        if len(missing) > 3:
+            sample = "Ali Khan, ali@example.com, " if "name" in missing else ""
+            example = say("\n\nExample: ", "\n\nMisal: ") + sample + "03001234567, House 5 Street 2 Model Town, Lahore, Punjab, standard"
+        body = f"{intro}\n\n{listed}{example}"
+        return reply(f"{note}\n\n{body}" if note else body, ["cancel"])
+
+    def next_step(note=""):
+        return ask(note) if missing_fields() else preview(note)
 
     def preview(note=""):
         try:
@@ -148,19 +249,21 @@ def handle(message, user, session_key, image=None, english=False):
             variant = (item.get("variant") or {}).get("label")
             lines.append(f"- {name}{f' ({variant})' if variant else ''} x {item.get('quantity')}")
         if data.get("address_id"):
-            where = state["saved_address"]
+            details = [f"Address: {state['saved_address']}"]
         else:
-            where = f"{data['shipping_address']}, {data['city']}, {data['province']} ({data['phone']})"
-        who = "" if _logged_in(user) else f"{data['name']}, {data['email']}\n"
+            details = [f"Address: {data['shipping_address']}", f"City: {data['city']}",
+                       f"Province: {data['province']}", f"Phone: {data['phone']}"]
+        if not _logged_in(user):
+            details = [f"{say('Name', 'Naam')}: {data['name']}", f"Email: {data['email']}", *details]
+        details += [f"Delivery: {data['shipping_method']} (Rs {shipping})", f"Total: Rs {total}",
+                    "Payment: QR / bank transfer"]
         check = "" if _logged_in(user) else say(" (this also confirms your email is correct)",
                                                " (is se email ke sahi hone ki bhi tasdeeq hogi)")
-        body = (f"{say('Your order', 'Aap ka order')}:\n" + "\n".join(lines) + f"\n{who}"
-                f"{say('Address', 'Address')}: {where}\n"
-                f"{say('Delivery', 'Delivery')}: {data['shipping_method']} (Rs {shipping})\n"
-                f"{say('Total', 'Total')}: Rs {total}\n"
-                f"{say('Payment: QR / bank transfer', 'Payment: QR / bank transfer')}\n\n"
-                + say("Write 'confirm' to place the order", "Order place karne ke liye 'confirm' likhein") + check + ".")
-        return reply(f"{note}\n{body}" if note else body, ["confirm", "cancel"])
+        body = (f"{say('Your order', 'Aap ka order')}:\n\n" + "\n".join(lines) + "\n\n" + "\n\n".join(details)
+                + "\n\n" + say("Write 'confirm' to place the order", "Order place karne ke liye 'confirm' likhein")
+                + check + say(". To change something, send it like  city: Multan",
+                              ". Kuch badalna ho to aise likhein:  city: Multan"))
+        return reply(f"{note}\n\n{body}" if note else body, ["confirm", "cancel"])
 
     # ------------------------------------------------------------ payment screenshot
     if state and state["step"] == "proof":
@@ -205,8 +308,7 @@ def handle(message, user, session_key, image=None, english=False):
 
     # ------------------------------------------------------------ pichle sawal ka jawab
     step, data = state["step"], state["data"]
-    if _STOP.match(text) or (step in ("saved", "confirm") and re.match(r"^\s*(nahi|nhi|no)\W*$", text, re.I)
-                             and step == "confirm"):
+    if _STOP.match(text) or (step == "confirm" and re.match(r"^\s*(nahi|nhi|no)\W*$", text, re.I)):
         cache.delete(key)
         return reply(say("Okay, no order was placed.", "Theek hai, koi order place nahi hua."))
     if image or _LEAVE.search(text):
@@ -220,27 +322,24 @@ def handle(message, user, session_key, image=None, english=False):
                          [say("yes", "haan"), say("new address", "naya address"), "cancel"])
         return next_step()
     if step == "confirm":
-        if not _YES.match(text):
+        if _YES.match(text):
+            return _place(state, key, user, say, ask, preview)
+        found = _parse(text, data, [])
+        if not found:
             return reply(say("Write 'confirm' to place it, or 'cancel'.", "'confirm' ya 'cancel' likhein."),
                          ["confirm", "cancel"])
-        return _place(state, key, user, say, save, preview)
-    value = text
-    if step == "shipping_method":
-        value = "express" if re.search(r"express", text, re.I) else "standard" if re.search(r"standard|normal", text, re.I) else ""
-    elif step == "email":
-        value = text.lower() if re.fullmatch(r"[^@\s]+@[^@\s]+\.\w+", text) else ""
-    elif step == "phone":
-        value = re.sub(r"[\s-]", "", text)
-        value = value if re.fullmatch(r"(\+92|0)3\d{9}", value) else ""
-    elif step == "shipping_address" and len(text) < 8:
-        value = ""
-    if not value:
-        return save(step, note=say("That does not look right.", "Ye sahi nahi lag raha."))
-    data[step] = value
-    return next_step()
+        if data.get("address_id") and set(found) & {"phone", *FIELDS}:
+            data.pop("address_id")
+        state.pop("new_total", None)
+    else:
+        found = _parse(text, data, missing_fields())
+    problems = _merge(data, found)
+    if not found:
+        problems = [say("I could not read that.", "Ye samajh nahi aaya.")]
+    return next_step("\n".join(problems))
 
 
-def _place(state, key, user, say, save, preview):
+def _place(state, key, user, say, ask, preview):
     data = dict(state["data"], payment_method="qr", idempotency_key=state["idempotency_key"])
     if not _logged_in(user):
         data["email_confirmed"] = True
@@ -259,11 +358,15 @@ def _place(state, key, user, say, save, preview):
     if status in (0, 423) or status >= 500:
         return (say("I could not get an answer. Write 'confirm' again; it will not create a second order.",
                     "Jawab nahi mila. Dobara 'confirm' likhein, doosra order nahi banega."), [], ["confirm", "cancel"])
-    for field in ("name", "email", "phone", "province", "city", "shipping_address"):
-        if field in result:
+    bad = [f for f in ("name", "email", "phone", "province", "city", "shipping_address") if f in result]
+    # backend: kisi bhi field me ghalti ho to sath "Phone number is required" bhi aa jata hai
+    if len(bad) > 1 and "required" in _problem({"phone": result.get("phone", "")}):
+        bad.remove("phone")
+    if bad:
+        for field in bad:
             state["data"].pop(field, None)
-            state["data"].pop("address_id", None)
-            return save(field, note=_problem({field: result[field]}))
+        state["data"].pop("address_id", None)
+        return ask(" ".join(_problem({f: result[f]}) for f in bad))
     cache.delete(key)
     return (say("The order was not placed. ", "Order place nahi hua. ") + _problem(result)
             + f"\n[{say('Open checkout', 'Checkout page kholein')}]({checkout_url()})"), [], []
