@@ -21,7 +21,7 @@ import time
 from django.conf import settings
 from rest_framework_simplejwt.tokens import AccessToken
 
-from . import observe
+from . import live, observe
 
 _TOOLS_DIR = str(settings.BASE_DIR / "ecommerce_tools")
 _lock = threading.Lock()
@@ -82,6 +82,7 @@ def run_tool(name, arguments=None, user=None):
     try:
         result = asyncio.run(mcp.call_tool(name, arguments or {}))
         ok = True
+        live.mark_tool(name)
     except Exception as exc:
         raise ToolError(str(exc)) from exc
     finally:

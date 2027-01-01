@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from django.conf import settings
 from django.core.cache import cache
 
+from . import live
 from .cart_actions import _matches, _words
 from .checkout import try_checkout
 from .tool_runner import ToolError, run_tool
@@ -136,7 +137,10 @@ def _guest_api(method, path, body=None):
                  "Accept": "application/json"})
     try:
         with urllib.request.urlopen(request, timeout=15) as response:
-            return json.loads(response.read() or b"{}")
+            data = json.loads(response.read() or b"{}")
+        if method != "GET":
+            live.mark("wishlist")
+        return data
     except (OSError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
 
@@ -159,9 +163,69 @@ def _add_wish(product_id, user):
         _guest_api("POST", "wishlist/add/", {"product_id": product_id})
 
 
+_WISH_REMOVE = re.compile(r"\b(remove|delete|hata\w*|nikal\w*)\b", re.I)
+_REMOVE_WORDS = _WISH_WORDS | set("remove delete hata hatao hatado hataen hatayen nikal nikalo nikaal nikaalo from".split())
+
+
+def _guest_remove(text, state, key, say):
+    """Guest ki wishlist se aik item hatao. None = ye remove ki baat nahi."""
+    asked = bool(_WISH.search(text) and _WISH_REMOVE.search(text))
+    picking = state.get("wishlist_remove")
+    if not asked and not picking:
+        return None
+    if not guest_cart_key.get():
+        return say("Please refresh the page and try again.", "Page refresh karke dobara koshish karein."), [], []
+    try:
+        items = [i for i in guest_wishlist() if isinstance(i, dict) and i.get("id")]
+
+        def name_of(item):
+            return str((item.get("product") or {}).get("name") or item.get("product_name") or item.get("name"))
+
+        if asked:
+            if not items:
+                return say("Your wishlist is empty.", "Aap ki wishlist khali hai."), [], []
+            said = " ".join(w for w in re.findall(r"[\w'-]+", text) if w.lower() not in _REMOVE_WORDS)
+            if re.search(r"\b(all|sab|sa+r[aeiy]\w*|clear)\b", said, re.I):
+                return say("To remove everything, use 'Clear Wishlist' on the Wishlist page.",
+                           "Sab hatane ke liye Wishlist page par 'Clear Wishlist' dabayein."), [], []
+        else:
+            said = text.strip()
+        if said.isdigit():
+            ids = picking[int(said) - 1:int(said)] if picking and int(said) > 0 else []
+            found = [i for i in items if i["id"] in ids]
+        elif said:
+            exact = [i for i in items if _words(name_of(i)) == _words(said)]
+            found = exact or [i for i in items if _matches(said, name_of(i))]
+        else:
+            found = items if len(items) == 1 else []
+        if len(found) != 1:
+            if not asked and not found:
+                return None   # koi aur baat shuru ho gayi
+            choices = found or items
+            cache.set(key, {"wishlist_remove": [i["id"] for i in choices]}, SECONDS)
+            names = [name_of(i) for i in choices]
+            listed = "\n".join(f"{n}. {name}" for n, name in enumerate(names, 1))
+            return (say(f"Which one should I remove? Write its name or number:\n{listed}",
+                        f"Kaunsa hatana hai? Naam ya number likhein:\n{listed}"), [], names[:5])
+        target = found[0]
+        _guest_api("DELETE", f"wishlist/remove/{int(target['id'])}/")
+        if any(isinstance(i, dict) and i.get("id") == target["id"] for i in guest_wishlist()):
+            raise ToolError("item abhi bhi wishlist me hai")
+    except ToolError as exc:
+        logger.warning("[multi_agent] guest wishlist remove fail: %s", exc)
+        return say("I could not remove it. Please use the Wishlist page.",
+                   "Hata nahi saka. Wishlist page se hata lein."), [], []
+    name = name_of(target)
+    return say(f"{name} has been removed from your wishlist.", f"{name} wishlist se hata diya gaya hai."), [], []
+
+
 def _wishlist(text, state, key, user, say):
     """Naam ke baghair "wishlist mein add karo": products dikhao, phir chuna hua add karo."""
     logged_in = user is not None and user.is_authenticated
+    if not logged_in:
+        removed = _guest_remove(text, state, key, say)
+        if removed is not None:
+            return removed
     picking = state.get("wishlist")
     asked = bool(_WISH.search(text) and _WISH_ADD.search(text))
     if not asked and not picking:

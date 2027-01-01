@@ -333,6 +333,7 @@ class ChatTurnMixin:
         if not stream:
             message_id = await database_sync_to_async(commit)(turn, output, saved)
             await self.send_full(output, metadata, suggestions, message_id, turn)
+            await self._send_changes()
             return
 
         sent = []
@@ -357,6 +358,14 @@ class ChatTurnMixin:
             sent.append(chunk)
             if not payload["done"] and delay:
                 await asyncio.sleep(delay)
+        await self._send_changes()
+
+    async def _send_changes(self):
+        """Cart / wishlist badli ho to frontend ko batao, wo dobara fetch kare."""
+        changed = getattr(self, "changed", None)
+        if changed:
+            await self.send_json({"type": "data_changed", "resources": sorted(changed)})
+            changed.clear()
 
     async def _discard(self, generation, user_id):
         try:

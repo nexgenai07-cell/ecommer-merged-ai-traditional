@@ -13,7 +13,7 @@ from channels.generic.websocket import AsyncWebsocketConsumer
 from asgiref.sync import sync_to_async
 from django.core.cache import cache   # NEW — FIX: idle-nudge flag ko reconnects ke across persist karne ke liye
 
-from apps.ai.multi_agent import old_agent
+from apps.ai.multi_agent import live, old_agent
 from apps.ai.multi_agent.pipeline import respond
 from apps.ai.multi_agent.chat_cart import guest_cart_key
 from apps.ai import admin_auth
@@ -249,6 +249,7 @@ class ChatConsumer(ChatTurnMixin, AsyncWebsocketConsumer):
 
         # guardrails -> cache -> naye agents -> purana agent (fallback), sab ka trace
         guest_cart_key.set(getattr(self, 'cart_session', ''))
+        self.changed = live.start()
         output, products, suggestions = respond(
             turn.text,
             fallback=lambda: old_agent.reply_without_old(turn.text, user, attachment_image, self.session_key),
