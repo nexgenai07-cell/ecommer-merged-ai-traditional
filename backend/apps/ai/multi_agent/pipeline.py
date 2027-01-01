@@ -18,6 +18,18 @@ from .trending import try_trending
 def respond(user_message, fallback, chat_history=None, user=None, image=None, session_key="", use_cache=True,
             translate=True):
     """Jawab hamesha customer ki zuban me."""
+    # chat checkout sab se pehle: address / email kisi model ko na jayein, na comma par toote
+    if base.enabled():
+        from apps.ai.language_preference import get_language_preference
+        from .chat_checkout import handle as chat_checkout
+        try:
+            done = chat_checkout(user_message, user, session_key, image=image,
+                                 english=get_language_preference(session_key) == "english")
+        except Exception:
+            observe.logger.exception("[multi_agent] chat checkout fail")
+            done = None
+        if done is not None:
+            return done
     if base.enabled() and not image and not guardrails.check_input(user_message):
         user_message, chat_history, question = typo.check(user_message, chat_history, session_key)
         if question:
