@@ -90,6 +90,89 @@ def _change_quantity(text, state, key, user, session_key, say):
     return (f"{done}\n\n{summary[0]}" if summary else done), [], []
 
 
+_CART = re.compile(r"\bcart\b", re.I)
+_SEE = re.compile(r"\b(dikh\w*|dikg\w*|dkha\w*|dekh\w*|show|view|see|list|batao|btao|kya|what)\b|"
+                  r"^\W*(my|meri|mera)?\s*cart\W*$", re.I)
+_NOT_SEE = re.compile(r"\b(add|daal\w*|dalo|remove|hata\w*|nikal\w*|delete|clear|empty|khali|coupon|kaise|kese|how|"
+                      r"check\s*out|order)\b", re.I)
+_WISH = re.compile(r"\bwish\s*list\b", re.I)
+_WISH_ADD = re.compile(r"\b(add|daal\w*|dalo|dal|save)\b", re.I)
+_WISH_WORDS = _FILLER | set("wishlist wish list save kuch some new nayi naye mai mei".split())
+
+
+def _show_cart(user, say):
+    logged_in = user is not None and user.is_authenticated
+    extra = {} if logged_in else {"session_key": guest_cart_key.get()}
+    by_icon = say("Tap the cart icon at the top to see your cart.", "Cart dekhne ke liye upar cart icon dabayein."), [], []
+    if not logged_in and not extra["session_key"]:
+        return by_icon
+    try:
+        cart = run_tool("get_cart", dict(extra), user=user).get("data") or {}
+    except ToolError as exc:
+        logger.warning("[multi_agent] show cart fail: %s", exc)
+        return by_icon
+    items = cart.get("items") or []
+    if not items:
+        return say("Your cart is empty.", "Aap ki cart khali hai."), [], ["Show deals", "Trending products"]
+    lines = [say("| Product | Quantity | Price |", "| Product | Quantity | Price |"), "|---|---|---|"]
+    for item in items:
+        name = (item.get("product") or {}).get("name", "")
+        variant = (item.get("variant") or {}).get("label")
+        name = f"{name} ({variant})" if variant else name
+        lines.append(f"| {name} | {item.get('quantity')} | Rs {item.get('total_price')} |")
+    text = say("Your cart:", "Aap ki cart:") + "\n\n" + "\n".join(lines) + f"\n\nSubtotal: Rs {cart.get('subtotal')}"
+    return text, [], ["checkout"]
+
+
+def _wishlist(text, state, key, user, say):
+    """Naam ke baghair "wishlist mein add karo": products dikhao, phir chuna hua add karo."""
+    logged_in = user is not None and user.is_authenticated
+    picking = state.get("wishlist")
+    asked = bool(_WISH.search(text) and _WISH_ADD.search(text))
+    if not asked and not picking:
+        return None
+    try:
+        if asked:
+            named = [w for w in re.findall(r"[\w'-]+", text) if w.lower() not in _WISH_WORDS]
+            if named and logged_in:
+                return None   # naam diya hai: preview / confirm wala raasta
+            data = run_tool("list_products", {"page": 1, "page_size": 10}).get("data")
+            if isinstance(data, dict) and "status_code" in data:
+                data = data.get("data")
+            rows = data.get("results", []) if isinstance(data, dict) else (data or [])
+            rows = rows[:10]
+            if not rows:
+                return None
+            names = [str(r.get("name")) for r in rows]
+            listed = "\n".join(f"{n}. {name}" for n, name in enumerate(names, 1))
+            if not logged_in:
+                return (say(f"Our products:\n{listed}\nPlease log in first, then tell me which one to add to your wishlist.",
+                            f"Hamare products:\n{listed}\nPehle login karein, phir batayein kaunsa wishlist mein add karna hai."),
+                        [], ["Log In"])
+            cache.set(key, {"wishlist": [{"id": r.get("id"), "name": str(r.get("name"))} for r in rows]}, SECONDS)
+            return (say(f"Which product do you want in your wishlist? Write its name or number:\n{listed}",
+                        f"Kaunsa product wishlist mein add karna hai? Naam ya number likhein:\n{listed}"),
+                    [], names[:5])
+
+        if not logged_in:
+            return None
+        answer = text.strip()
+        if answer.isdigit():
+            found = picking[int(answer) - 1:int(answer)] if int(answer) > 0 else []
+        else:
+            found = [p for p in picking if p["name"].lower() == answer.lower()]
+            if not found and len(answer.split()) <= 6:
+                found = [r for r in _rows(answer) if _matches(answer, r.get("name"))]
+        if len(found) != 1:
+            return None
+        run_tool("add_to_wishlist", {"product_id": found[0]["id"]}, user=user)
+    except ToolError as exc:
+        logger.warning("[multi_agent] wishlist add fail: %s", exc)
+        return say("I could not add it to your wishlist.", "Wishlist mein add nahi ho saka."), [], []
+    name = found[0]["name"]
+    return say(f"{name} has been added to your wishlist.", f"{name} wishlist mein add ho gaya hai."), [], []
+
+
 def _rows(query):
     for text in (query, " ".join(_words(query))):
         data = run_tool("search_products", {"query": text}).get("data")
@@ -130,7 +213,14 @@ def handle(message, user, session_key, english=False):
     state = cache.get(key) or {}
     if state:
         cache.delete(key)
+    wished = _wishlist(text, state, key, user, say)
+    if wished is not None:
+        return wished
+    if _CART.search(text) and _SEE.search(text) and not _NOT_SEE.search(text):
+        return _show_cart(user, say)
     intent = bool(_CART_ADD.search(text) or _BUY.search(text)) and not _NOT_HERE.search(text)
+    # sirf "X kharidna hai": card dikhao; "cart mein add karo" kaha ho tabhi add / variant poochho
+    adding = bool(_CART_ADD.search(text) or state.get("add"))
 
     def add(product_id, name, variant, quantity):
         args = {"product_id": product_id, "quantity": quantity}
@@ -174,7 +264,7 @@ def handle(message, user, session_key, english=False):
 
     if not intent and not (state.get("ask") and len(text.split()) <= 8 and not _NOT_HERE.search(text)):
         return None
-    if not logged_in and not guest_cart_key.get():
+    if adding and not logged_in and not guest_cart_key.get():
         return say("Please log in so I can add items to your cart from chat. You can also add them from the products page.",
                    "Chat se cart mein add karne ke liye login karein. Aap products page se bhi add kar sakte hain."), [], []
 
@@ -183,7 +273,7 @@ def handle(message, user, session_key, english=False):
     cleaned = _QTY.sub(lambda m: "add " if m[1] else " ", text)
     query = " ".join(w for w in re.findall(r"[\w'-]+", cleaned) if w.lower() not in _FILLER)
     if not query:
-        cache.set(key, {"ask": True, "quantity": quantity}, SECONDS)
+        cache.set(key, {"ask": True, "quantity": quantity, "add": adding}, SECONDS)
         return say("Which product do you want? Write its name.", "Kaunsa product chahiye? Us ka naam likhein."), [], []
 
     try:
@@ -194,8 +284,18 @@ def handle(message, user, session_key, english=False):
             if not intent:
                 return None
             return say(f"I could not find '{query}'.", f"'{query}' nahi mila."), [], []
+        if not adding:
+            from .guest_cart import _card
+            cards = [_card(r) for r in close[:4]]
+            if len(close) == 1:
+                detail = run_tool("get_product", {"product_id": close[0]["id"]}, user=user).get("data") or {}
+                full = _card({**close[0], **detail, "id": close[0]["id"]})
+                full["image"] = full["image"] or cards[0]["image"]
+                cards = [full]
+            return say("Here it is. Tap 'Add to Cart' on the card.",
+                       "Ye rahi detail. Lena ho to card par 'Add to Cart' dabayein."), cards, []
         if len(close) > 1:
-            cache.set(key, {"ask": True, "quantity": quantity}, SECONDS)
+            cache.set(key, {"ask": True, "quantity": quantity, "add": True}, SECONDS)
             names = [r.get("name") for r in close[:5]]
             listed = "\n".join(f"- {n}" for n in names)
             return say(f"Which one?\n{listed}", f"Kaunsa wala?\n{listed}"), [], names
