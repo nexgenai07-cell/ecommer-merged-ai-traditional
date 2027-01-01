@@ -4,6 +4,8 @@ Customer chat ka aik hi darwaza:
 guardrails -> salam/shukriya (bina model) -> cache -> checkout -> guest cart -> compare -> sales -> trending -> naya agent -> purana agent
 -> output guard -> trace.
 """
+import re
+
 from . import base, guardrails, language, multi, observe, old_agent, privacy, reply_cache, scope, typo
 from .catalog import try_catalog
 from .checkout import try_checkout
@@ -20,7 +22,9 @@ def respond(user_message, fallback, chat_history=None, user=None, image=None, se
         user_message, chat_history, question = typo.check(user_message, chat_history, session_key)
         if question:
             return question, [], ["haan", "nahi"]
-    parts = multi.split(user_message) if base.enabled() and not image else None
+    # admin jaisa tukron mein torna sirf tab jab customer ne "aur / and / ," se do kaam likhe hon
+    joined = re.search(r"\b(aur|and|phir|then)\b|[,;\n]", user_message or "", re.I)
+    parts = multi.split(user_message) if base.enabled() and not image and joined else None
     if parts and not any(write for _, write in parts) and not guardrails.check_input(user_message):
         replies = [_respond(part, fallback, chat_history, user, None, session_key, False) for part, _ in parts]
         reply = ("\n\n".join(r[0] for r in replies), [c for r in replies for c in (r[1] or [])], replies[-1][2])
@@ -49,13 +53,22 @@ def _respond(user_message, fallback, chat_history=None, user=None, image=None, s
             observe.finish(trace, f"guard:{reason}", answer)
             return answer, [], []
 
+        # customer / guest ke apne kaam (data usi user ke JWT se, is liye privacy check se pehle)
+        if not image and not privacy._INTERNAL.search(user_message or ""):
+            from .customer_intents import handle as intents
+            handled = intents(user_message, user, session_key)
+            if handled is not None:
+                observe.finish(trace, "intent", handled[0])
+                return handled
+
         secret = privacy.refusal(user_message, session_key)
         if secret:
             observe.finish(trace, "guard:private", secret)
             return secret, [], []
 
         from apps.ai.language_preference import get_language_preference
-        english = get_language_preference(session_key) == "english"
+        english = (get_language_preference(session_key) == "english"
+                   or language.guess(user_message) == "english")
         answer = None if image else scope.small_talk(user_message, english)
         if answer:
             observe.finish(trace, "no_model", answer)

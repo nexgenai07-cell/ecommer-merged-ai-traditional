@@ -88,7 +88,8 @@ def clear_pending(user_id, session_key):
     Adhoora preview / draft hata do. Stop, edit aur retry par zaroori hai: warna user baad mein
     'confirm' likhe to wo kaam chal sakta hai jo ab chat mein dikh hi nahi raha.
     """
-    keys = [f"multi_agent:typo:{session_key}"]
+    keys = [f"multi_agent:typo:{session_key}", f"multi_agent:intent:{user_id}:{session_key}",
+            f"multi_agent:chatcart:{user_id}:{session_key}"]
     if user_id is not None:
         keys += [f"multi_agent:{name}:{user_id}:{session_key}"
                  for name in ("cart", "admin", "direct", "direct_draft", "discount", "batch", "guided")]

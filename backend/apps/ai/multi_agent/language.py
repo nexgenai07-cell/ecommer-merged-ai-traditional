@@ -18,9 +18,11 @@ logger = logging.getLogger("ai.multi_agent")
 
 _ROMAN = set("hai hain h hn ka ki ke ko mein mei se kya kia kon konsa konsi karo kr kar do dein dikhao dikha batao bta "
              "btao chahiye mujhe mje mera meri mere aap ap nahi nhi kitna kitni wala wali bhi aur kaise kese acha han "
-             "ji sab sb pe par kuch koi hoga gi ga raha rahi abhi yeh ye woh wo kahan kab kyun".split())
+             "ji sab sb pe par kuch koi hoga gi ga raha rahi abhi yeh ye woh wo kahan kab kyun "
+             "ma mai ne aik krni krna krne hn thk phr sary meri mene lkn jab".split())
 _ENGLISH = set("the is are am what which how show my i you your can could please of to for with have has want need "
-               "where when why this that these those and does did will would any all give tell find".split())
+               "where when why this that these those and does did will would any all give tell find "
+               "r u fine hello".split())
 _CHOICE = (("urdu", r"pure\s+urdu"), ("roman", r"roman\s+urdu"), ("english", r"(talk|speak|reply|baat).{0,15}english|english\s+(mein|me|please)|^\s*english\W*$"))
 NAMES = {"english": "English", "roman": "Roman Urdu (Urdu written in Latin letters)", "urdu": "Urdu in Urdu script",
          "other": "the same language and script as the customer's message"}

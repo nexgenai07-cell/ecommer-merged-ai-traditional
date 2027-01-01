@@ -12,12 +12,15 @@ from .ai_client import client
 logger = logging.getLogger("ai.multi_agent")
 
 _SMALL_TALK = (
+    (r"(i\s*(am|'m)\s+(fine|good)\b.*|(main|ma|mai)\s+(b|bhi\s+)?th(ee|i)?k\s+(hn|hun|hoon).*)",
+     "Ye sun kar khushi hui! Batayein, main aap ki kya madad karoon?",
+     "Glad to hear that! How can I help you?"),
     (r"(hi|hello|hey|salam|salaam|assalam\s*[ou]?\s*alaikum|aoa|good\s+(morning|evening|afternoon))",
-     "Wa alaikum assalam! Main is store ka assistant hoon. Products, deals ya apne order ke baare mein poochein.",
-     "Hello! I'm this store's assistant. Ask me about products, deals or your order."),
-    (r"(how\s+are\s+you|kaise\s+ho|kese\s+ho|kya\s+hal\s+(hai|h))",
-     "Main theek hoon, shukriya! Store ke baare mein kya madad karoon?",
-     "I'm fine, thank you! How can I help you with the store?"),
+     "Hi! Main is store ka assistant hoon. Batayein main aap ki kya madad kar sakta hoon? Kya dhoondna hai aap ko?",
+     "Hi! I'm this store's assistant. How can I help you? What are you looking for?"),
+    (r"((hi|hello|hey)\W+)?(how\s+(are|r)\s+(you|u)|(ap|aap|tum)\s+k(ai|e)s[ei]\s+(ho|hain|hn|h)|k(ai|e)s[ei]\s+(ho|hain)|kya\s+hal\s+(hai|h))",
+     "Main theek hoon, umeed hai aap bhi theek honge. Batayein kya madad karoon?",
+     "I am fine, and I hope you are fine too. How can I help you?"),
     (r"(who\s+are\s+you|(tum|aap)\s+(kon|kaun)\s+(ho|hain))",
      "Main is store ka assistant hoon: products, deals, cart aur orders mein madad karta hoon.",
      "I'm this store's assistant: I help with products, deals, your cart and orders."),

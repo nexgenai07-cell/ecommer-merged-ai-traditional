@@ -18,14 +18,16 @@ logger = logging.getLogger("ai.multi_agent")
 SECONDS = 5 * 60
 # guest ki website wali cart ID (X-Cart-Session); consumers.py har turn par set karta hai
 guest_cart_key = ContextVar("guest_cart_key", default="")
-_CART_ADD = re.compile(r"\b(add|daal\w*|dal\s*(do|dein|den))\b.*\bcart\b|\bcart\b.*\b(add|daal\w*|dal\s*(do|dein|den))\b", re.I)
+_CART_ADD = re.compile(r"\b(add|daal\w*|dalo|dal\s*(do|dein|den))\b.*\bcart\b|\bcart\b.*\b(add|daal\w*|dalo|dal\s*(do|dein|den))\b", re.I)
 _BUY = re.compile(r"\b(buy|purchase|khar[ie]+d\w*|lena\s+(hai|h)|leni\s+(hai|h))\b", re.I)
 _NOT_HERE = re.compile(r"\b(remove|delete|hata\w*|nikal\w*|wishlist|check\s*out|cancel|return|refund|how|kaise|kese|history)\b", re.I)
 _QTY = re.compile(r"\b(?:add|buy|purchase)\s+(\d{1,2})\s|\b(\d{1,2})\s*(?:pcs|pieces|units)\b|\bquantity\s*(\d{1,2})\b", re.I)
 _FILLER = set("add to my the a an in into of cart mein me main mai karo kar kr kro krdo kardo do dein den de daal daalo "
               "dal buy purchase kharidna khareedna kharidni khareedni khareedo lena leni hai h hain krna krni karna "
               "karni ma mai mene mn meny i want wanna need please plz mujhe mje mjhe maine ne chahiye chahta chahti hn hoon item items "
-              "product products this that it ko ye yeh wo woh se quantity pcs pieces units".split())
+              "product products this that it ko ye yeh wo woh se quantity pcs pieces units "
+              "acha achha accha ok okay thk theek mei meri mera mere apni krne karne kro dalo dalein kardein "
+              "aik ek bhi b phr phir ab zra zara order".split())
 
 
 def _rows(query):
@@ -88,12 +90,12 @@ def handle(message, user, session_key, english=False):
         summary = try_checkout("checkout", user=user, session_key=session_key)
         return (f"{done}\n\n{summary[0]}" if summary else done), [], []
 
-    def options(product_id, name, variants, quantity):
+    def options(product_id, name, variants, quantity, cards):
         cache.set(key, {"product_id": product_id, "name": name, "variants": variants, "quantity": quantity}, SECONDS)
         labels = [_label(v) for v in variants]
         listed = "\n".join(f"{n}. {label}" for n, label in enumerate(labels, 1))
         return say(f"Which option of {name} do you want?\n{listed}",
-                   f"{name} ka kaunsa option chahiye?\n{listed}"), [], labels
+                   f"{name} ka kaunsa option chahiye?\n{listed}"), cards, labels
 
     # pichle sawal "kaunsa option?" ka jawab
     if state.get("variants") and not intent:
@@ -146,4 +148,7 @@ def handle(message, user, session_key, english=False):
     picked = _pick(text, stocked)
     if picked or len(stocked) == 1:
         return add(product_id, name, picked or stocked[0], quantity)
-    return options(product_id, name, stocked, quantity)
+    from .guest_cart import _card
+    card = _card({**close[0], **product, "id": product_id, "name": name})
+    card["image"] = card["image"] or _card(close[0])["image"]
+    return options(product_id, name, stocked, quantity, [card])

@@ -19,7 +19,7 @@ from apps.ai.multi_agent.chat_cart import guest_cart_key
 from apps.ai import admin_auth
 from apps.ai.models import ChatSession
 from apps.ai.chat_turns import ChatTurnMixin, FRIENDLY_ERROR_MESSAGE
-from apps.ai.ws_auth import extract_token_from_scope
+from apps.ai.ws_auth import extract_token_from_scope, get_user_from_token
 from apps.ai.suggestions import get_initial_suggestions
 from apps.stores.models import Store
 
@@ -217,6 +217,12 @@ class ChatConsumer(ChatTurnMixin, AsyncWebsocketConsumer):
             session_key=self.session_key,
             defaults={'store': Store.objects.first(), 'channel': 'customer'},
         )
+        # guest chat ke baad login: token wala customer isi chat se jud jata hai
+        if session.user_id is None and session.channel == 'customer' and self.token:
+            user = get_user_from_token(self.token)
+            if user is not None and getattr(user, 'role', None) == 'customer':
+                session.user = user
+                session.save(update_fields=['user'])
         return session
 
     def generate(self, turn):

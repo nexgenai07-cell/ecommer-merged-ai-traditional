@@ -9,6 +9,8 @@ _ITEM = re.compile(r"^\s*(?:[-*•]|(\d{1,3})[.)])\s+(.+?)\s*$")
 _LABEL = r"[A-Za-z][A-Za-z _]{0,30}"
 _NEXT_PAIR = re.compile(rf", (?={_LABEL}: )")
 _PRODUCT = re.compile(r"^(.+?): (Rs [^,]+)(?:, stock ([^,]+))?(?:, SKU (.+))?$")
+# "Naam: Rs 2000 (Eid Sale mein 20% off, pehle Rs 2500)"
+_OFFER = re.compile(r"^\**(.+?)\**: (Rs [\d,.]+)\s*\((.*?)(?:,\s*)?(?:pehle|was|before)\s*(Rs [\d,.]+)\)\.?$", re.I)
 
 
 def _title(label):
@@ -37,6 +39,13 @@ def _render(headers, rows):
 def _table(items):
     """items: [(number ya None, text)]"""
     texts = [text for _, text in items]
+
+    offers = [_OFFER.match(t) for t in texts]
+    plain = [_PRODUCT.match(t) for t in texts]
+    if any(offers) and all(o or p for o, p in zip(offers, plain)):
+        rows = [[o[1], o[2], o[4], o[3].strip() or "-"] if o else [p[1], p[2], "-", "-"]
+                for o, p in zip(offers, plain)]
+        return _render(["Product", "Price", "Old price", "Offer"], rows)
 
     # products: "Naam: Rs 100, stock 3, SKU x"
     products = [_PRODUCT.match(t) for t in texts]
@@ -68,7 +77,7 @@ def tabulate(text):
     out, items, raw = [], [], []
 
     def flush(following=""):
-        if len(items) >= 2 or (items and _PRODUCT.match(items[0][1])):
+        if len(items) >= 2 or (items and (_PRODUCT.match(items[0][1]) or _OFFER.match(items[0][1]))):
             if out and out[-1].strip():
                 out.append("")          # table se pehle khali line zaroori hai
             out.extend(_table(items))

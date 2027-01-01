@@ -12,7 +12,7 @@ logger = logging.getLogger("ai.multi_agent")
 
 _MY_ORDERS = re.compile(r"\borders?\b|\btrack|\bORD-|parcel", re.I)
 _POLICY = re.compile(
-    r"polic|\bfaq\b|deliver|shipping|payment|\bpay\b|refund|return|exchange|warranty|guarantee|"
+    r"polic|\bfaq\b|deliver|shipping|refund|exchange|warranty|guarantee|"
     r"contact|support|password|(kaise|kese|how).{0,30}(order|cancel|track)|cancel\w*.{0,20}(kaise|kese|how)", re.I)
 
 
@@ -25,8 +25,8 @@ def faq_reply(message, image=None):
     """FAQ filhal nahi hai: policy wale sawal ka tayyar jawab."""
     if image or not _POLICY.search(message or ""):
         return None
-    return ("Policy aur FAQ ki maloomat abhi chat mein available nahi hai. Kisi order ka masla ho to login karke "
-            "'complaint karni hai: <masla>' likhein."), [], []
+    return ("Is sawal ki tafseel abhi chat mein nahi hai. Agar kisi order ka masla hai to likhein "
+            "'complaint karni hai', main aap se tafseel pooch loonga."), [], ["complaint karni hai"]
 
 
 def reply_without_old(message, user, image, session_key):

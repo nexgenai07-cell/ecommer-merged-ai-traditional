@@ -17,7 +17,7 @@ from .category_products import _all_rows
 logger = logging.getLogger("ai.multi_agent")
 
 # ye jaise hain waise hi rahein
-_SKIP = re.compile(r"^\W*(confirm|cancel|haan?|han|hn|ji|yes|no|nahi|nhi|ok(ay)?|hi|hello|hey)?\W*$|"
+_SKIP = re.compile(r"^\W*(confirm|cancel|haan?|han|hn|ji|yes|no|nahi|nhi|ok(ay)?|hi|hello|hey|how\s+r\s+u)?\W*$|"
                    r"\b(create|bana\w*|rename|naya|nayi)\b|https?://", re.I)
 
 PROMPT = (
