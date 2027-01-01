@@ -184,11 +184,11 @@ class _Turn:
         if not self.logged_in:
             return self.reply(self.say(
                 "As a guest you can: search products, see prices, deals and trending items, compare products, "
-                "read reviews and add items to your cart.\nAfter login you can also: see orders and payments, "
-                "wishlist, returns, complaints and write reviews (for delivered items).\n",
+                "read reviews, and add items to your cart and wishlist.\nAfter login you can also: see orders and payments, "
+                "returns, complaints and write reviews (for delivered items).\n",
                 "Guest ke tor par aap: products dhoond sakte hain, price, deals aur trending dekh sakte hain, "
-                "products compare kar sakte hain, reviews parh sakte hain aur cart mein add kar sakte hain.\n"
-                "Login ke baad: orders aur payments, wishlist, return, complaint aur review (delivered items par).\n")
+                "products compare kar sakte hain, reviews parh sakte hain aur cart aur wishlist mein add kar sakte hain.\n"
+                "Login ke baad: orders aur payments, return, complaint aur review (delivered items par).\n")
                 + self.login_link(), ["Show deals", "Trending products", "Log In"])
         return self.reply(self.say(
             "I can show your orders, payments, wishlist and reviews, add items to your cart, and help you return "
@@ -359,9 +359,13 @@ class _Turn:
 
     # -------------------------------------------------------------- wishlist / orders / payments
     def wishlist(self):
-        if not self.logged_in:
-            return self.need_login("Please log in to see your wishlist.", "Wishlist dekhne ke liye login karein.")
-        rows = _rows_of(run_tool("get_wishlist", {}, user=self.user).get("data"))
+        if self.logged_in:
+            rows = _rows_of(run_tool("get_wishlist", {}, user=self.user).get("data"))
+        else:
+            from .chat_cart import guest_cart_key, guest_wishlist
+            if not guest_cart_key.get():
+                return self.need_login("Please log in to see your wishlist.", "Wishlist dekhne ke liye login karein.")
+            rows = guest_wishlist()
         if not rows:
             return self.reply(self.say("Your wishlist is empty.", "Aap ki wishlist khali hai."))
         cells = []

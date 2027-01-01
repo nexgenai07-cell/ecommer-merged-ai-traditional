@@ -3,10 +3,13 @@
 "Add X to my cart" / "X buy karni hai" (bina model):
 variants hon to poochho -> jo chune wo add -> checkout ka khulasa. Variants nahi to seedha add.
 """
+import json
 import logging
 import re
+import urllib.request
 from contextvars import ContextVar
 
+from django.conf import settings
 from django.core.cache import cache
 
 from .cart_actions import _matches, _words
@@ -124,6 +127,38 @@ def _show_cart(user, say):
     return text, [], ["checkout"]
 
 
+def _guest_api(method, path, body=None):
+    """Website wala hi endpoint, guest ki X-Cart-Session ke saath. Masla ho to ToolError."""
+    base_url = settings.INTERNAL_API_URL.rstrip("/") + "/api/v1/"
+    request = urllib.request.Request(
+        base_url + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+        headers={"X-Cart-Session": guest_cart_key.get(), "Content-Type": "application/json",
+                 "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            return json.loads(response.read() or b"{}")
+    except (OSError, ValueError) as exc:
+        raise ToolError(str(exc)) from exc
+
+
+def guest_wishlist():
+    """Guest ki wishlist ke items (list)."""
+    data = _guest_api("GET", "wishlist/")
+    for _ in range(3):
+        if isinstance(data, dict):
+            data = data.get("data", data.get("items", data.get("results", data.get("wishlist"))))
+    if not isinstance(data, list):
+        raise ToolError("wishlist response samajh nahi aaya")
+    return data
+
+
+def _add_wish(product_id, user):
+    if user is not None and user.is_authenticated:
+        run_tool("add_to_wishlist", {"product_id": product_id}, user=user)
+    else:
+        _guest_api("POST", "wishlist/add/", {"product_id": product_id})
+
+
 def _wishlist(text, state, key, user, say):
     """Naam ke baghair "wishlist mein add karo": products dikhao, phir chuna hua add karo."""
     logged_in = user is not None and user.is_authenticated
@@ -136,6 +171,18 @@ def _wishlist(text, state, key, user, say):
             named = [w for w in re.findall(r"[\w'-]+", text) if w.lower() not in _WISH_WORDS]
             if named and logged_in:
                 return None   # naam diya hai: preview / confirm wala raasta
+            if not logged_in and not guest_cart_key.get():
+                return say("Please refresh the page and try again.", "Page refresh karke dobara koshish karein."), [], []
+            if named:   # guest ne naam diya
+                query = " ".join(named)
+                matches = _rows(query)
+                exact = [r for r in matches if _words(r.get("name")) == _words(query)]
+                matches = exact or [r for r in matches if _matches(query, r.get("name"))]
+                if len(matches) == 1:
+                    _add_wish(matches[0]["id"], user)
+                    name = matches[0].get("name")
+                    return say(f"{name} has been added to your wishlist.",
+                               f"{name} wishlist mein add ho gaya hai."), [], []
             data = run_tool("list_products", {"page": 1, "page_size": 10}).get("data")
             if isinstance(data, dict) and "status_code" in data:
                 data = data.get("data")
@@ -145,17 +192,11 @@ def _wishlist(text, state, key, user, say):
                 return None
             names = [str(r.get("name")) for r in rows]
             listed = "\n".join(f"{n}. {name}" for n, name in enumerate(names, 1))
-            if not logged_in:
-                return (say(f"Our products:\n{listed}\nPlease log in first, then tell me which one to add to your wishlist.",
-                            f"Hamare products:\n{listed}\nPehle login karein, phir batayein kaunsa wishlist mein add karna hai."),
-                        [], ["Log In"])
             cache.set(key, {"wishlist": [{"id": r.get("id"), "name": str(r.get("name"))} for r in rows]}, SECONDS)
             return (say(f"Which product do you want in your wishlist? Write its name or number:\n{listed}",
                         f"Kaunsa product wishlist mein add karna hai? Naam ya number likhein:\n{listed}"),
                     [], names[:5])
 
-        if not logged_in:
-            return None
         answer = text.strip()
         if answer.isdigit():
             found = picking[int(answer) - 1:int(answer)] if int(answer) > 0 else []
@@ -165,7 +206,7 @@ def _wishlist(text, state, key, user, say):
                 found = [r for r in _rows(answer) if _matches(answer, r.get("name"))]
         if len(found) != 1:
             return None
-        run_tool("add_to_wishlist", {"product_id": found[0]["id"]}, user=user)
+        _add_wish(found[0]["id"], user)
     except ToolError as exc:
         logger.warning("[multi_agent] wishlist add fail: %s", exc)
         return say("I could not add it to your wishlist.", "Wishlist mein add nahi ho saka."), [], []
